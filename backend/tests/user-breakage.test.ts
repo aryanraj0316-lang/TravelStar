@@ -42,7 +42,7 @@ async function registerUser(label: string): Promise<User> {
   emails.push(email);
   const res = await request(app)
     .post('/api/v1/auth/register')
-    .send({ name: label, email, phoneNumber: uniqueTestPhone(), password: PASSWORD });
+    .send({ termsAccepted: true, name: label, email, phoneNumber: uniqueTestPhone(), password: PASSWORD });
   if (res.status !== 201) throw new Error(`register failed: ${res.status} ${JSON.stringify(res.body)}`);
   return { token: res.body.data.token, userId: res.body.data.user.id };
 }

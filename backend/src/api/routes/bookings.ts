@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import type { Prisma } from '@prisma/client';
+import { ApiError } from '../../lib/http';
 import prisma from '../../services/db';
 import { logger } from '../../lib/logger';
 import { requireUserId, isAdmin } from '../../lib/auth-context';
@@ -7,6 +9,22 @@ import { sendPushToUsers } from '../../lib/push';
 import { buildPage, cursorFilter, cursorPageQuerySchema, takeWithLookahead } from '../../lib/pagination';
 
 const router = Router();
+
+async function createGuideBooking(data: Prisma.BookingUncheckedCreateInput & { guideProfileId: string; travelDate: Date; endDate?: Date | null }) {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${data.guideProfileId} FOR UPDATE`;
+    const clash = await tx.booking.findFirst({ where: {
+      guideProfileId: data.guideProfileId,
+      travelDate: { lte: data.endDate ?? data.travelDate },
+      AND: [
+        { OR: [{ endDate: { gte: data.travelDate } }, { endDate: null, travelDate: { gte: data.travelDate } }] },
+        { OR: [{ status: 'CONFIRMED' }, { userId: data.userId, status: 'PENDING' }] },
+      ],
+    }, select: { id: true } });
+    if (clash) throw new ApiError(409, 'CONFLICT', 'This guide is already booked, or you already have a pending request for these dates.');
+    return tx.booking.create({ data });
+  });
+}
 
 /**
  * Guide bookings.
@@ -100,8 +118,7 @@ router.post('/', async (req, res) => {
         .json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'You cannot book your own package.' } });
     }
 
-    const booking = await prisma.booking.create({
-      data: {
+    const booking = await createGuideBooking({
         userId,
         type: 'GUIDE',
         guideProfileId: pkg.guideProfileId,
@@ -109,7 +126,6 @@ router.post('/', async (req, res) => {
         amount: pkg.price,
         status: 'PENDING',
         paymentStatus: 'PENDING',
-      },
     });
 
     const traveller = await prisma.user.findUnique({ where: { id: userId }, include: { profile: true } });
@@ -134,6 +150,7 @@ router.post('/', async (req, res) => {
 
     return res.status(201).json({ ok: true, data: toClientBooking(booking) });
   } catch (err) {
+    if (err instanceof ApiError) throw err;
     logger.error('[Bookings] Create error:', err);
     return res
       .status(500)
@@ -160,12 +177,12 @@ const hireGuideSchema = z
     tripId: z.string().uuid().optional(),
     tripTimelineStopId: z.string().uuid().optional(),
     scope: z.enum(['WHOLE_TRIP', 'CHECKPOINT', 'CUSTOM_DATES']),
-    startDate: z.coerce.date(),
+    startDate: z.coerce.date().refine(d => d.getTime() >= new Date().setHours(0, 0, 0, 0), 'Choose today or a future date'),
     endDate: z.coerce.date().optional(),
     /// Agreed fee for the hire. Unlike a package booking (where the price is
     /// the package's own), a direct hire is negotiated, so the organizer
     /// states it and the guide accepts or declines that number.
-    amount: z.number().nonnegative(),
+    amount: z.number().nonnegative().max(9_999_999_999.99),
     note: z.string().trim().max(1000).optional(),
   })
   .refine((v) => !v.endDate || v.endDate.getTime() >= v.startDate.getTime(), {
@@ -241,7 +258,7 @@ router.post('/hire', async (req, res) => {
     const clash = await prisma.booking.findFirst({
       where: {
         guideProfileId,
-        status: { in: ['PENDING', 'CONFIRMED'] },
+        status: 'CONFIRMED',
         travelDate: { lte: lastDay },
         OR: [{ endDate: { gte: startDate } }, { endDate: null, travelDate: { gte: startDate } }],
       },
@@ -254,8 +271,7 @@ router.post('/hire', async (req, res) => {
       });
     }
 
-    const booking = await prisma.booking.create({
-      data: {
+    const booking = await createGuideBooking({
         userId,
         type: 'GUIDE',
         guideProfileId,
@@ -268,7 +284,6 @@ router.post('/hire', async (req, res) => {
         note: note ?? null,
         status: 'PENDING',
         paymentStatus: 'PENDING',
-      },
     });
 
     const organizer = await prisma.user.findUnique({ where: { id: userId }, include: { profile: true } });
@@ -300,6 +315,7 @@ router.post('/hire', async (req, res) => {
 
     return res.status(201).json({ ok: true, data: toClientBooking(booking) });
   } catch (err) {
+    if (err instanceof ApiError) throw err;
     logger.error('[Bookings] Hire error:', err);
     return res.status(500).json({ ok: false, error: { code: 'INTERNAL', message: 'Could not request this hire.' } });
   }
@@ -444,7 +460,22 @@ router.post('/:id/status', async (req, res) => {
       });
     }
 
-    const updated = await prisma.booking.update({ where: { id }, data: { status } });
+    const updated = await prisma.$transaction(async (tx) => {
+      if (booking.guideProfileId) {
+        await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${booking.guideProfileId} FOR UPDATE`;
+      }
+      if (status === 'CONFIRMED' && booking.guideProfileId) {
+        const clash = await tx.booking.findFirst({ where: {
+          id: { not: booking.id }, guideProfileId: booking.guideProfileId, status: 'CONFIRMED',
+          travelDate: { lte: booking.endDate ?? booking.travelDate },
+          OR: [{ endDate: { gte: booking.travelDate } }, { endDate: null, travelDate: { gte: booking.travelDate } }],
+        }, select: { id: true } });
+        if (clash) throw new ApiError(409, 'CONFLICT', 'This guide already has a confirmed booking for these dates.');
+      }
+      const changed = await tx.booking.updateMany({ where: { id, status: booking.status }, data: { status } });
+      if (!changed.count) throw new ApiError(409, 'CONFLICT', 'This booking changed. Refresh and try again.');
+      return tx.booking.findUniqueOrThrow({ where: { id } });
+    });
 
     // Tell whichever side did not make the change.
     const recipientId = isGuide && !isTraveller ? booking.userId : (booking.guide?.userId ?? null);
@@ -487,6 +518,7 @@ router.post('/:id/status', async (req, res) => {
 
     return res.status(200).json({ ok: true, data: toClientBooking(updated) });
   } catch (err) {
+    if (err instanceof ApiError) throw err;
     logger.error('[Bookings] Status change error:', err);
     return res.status(500).json({ ok: false, error: { code: 'INTERNAL', message: 'Could not update this booking.' } });
   }

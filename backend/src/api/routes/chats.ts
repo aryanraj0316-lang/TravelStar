@@ -341,6 +341,10 @@ router.post('/dm', async (req, res) => {
       select: { id: true },
     });
     if (existing) {
+      await prisma.chatRoomMember.upsert({
+        where: { chatRoomId_userId: { chatRoomId: existing.id, userId: tokenUserId } },
+        create: { chatRoomId: existing.id, userId: tokenUserId }, update: {},
+      });
       return res.status(200).json({ ok: true, data: { chatRoomId: existing.id } });
     }
 
@@ -876,13 +880,9 @@ router.delete('/:id', async (req, res) => {
       return res.status(200).json({ ok: true, data: { message: 'Chat removed.' } });
     }
 
-    if (!membership.chatRoom.isGroup) {
-      await prisma.chatRoom.delete({ where: { id } });
-    } else {
-      await prisma.chatRoomMember.delete({
-        where: { chatRoomId_userId: { chatRoomId: id, userId: tokenUserId } },
-      });
-    }
+    await prisma.chatRoomMember.delete({
+      where: { chatRoomId_userId: { chatRoomId: id, userId: tokenUserId } },
+    });
 
     return res.status(200).json({ ok: true, data: { message: 'Chat deleted.' } });
   } catch (err) {

@@ -419,7 +419,7 @@ export type AllocationInput = {
 
 export type AdmitResult =
   | { ok: true; tripMemberId: string; chatRoomId: string | null }
-  | { ok: false; reason: 'INVALID_STATUS' | 'ALREADY_MEMBER' };
+  | { ok: false; reason: 'INVALID_STATUS' | 'ALREADY_MEMBER' | 'SEAT_ALLOCATION_CONFLICT' };
 
 /**
  * Turns a seat-holding, organizer-verified request into a confirmed member:
@@ -434,17 +434,33 @@ export async function admitAllocatedMember(opts: {
   allocations: AllocationInput[];
 }): Promise<AdmitResult> {
   const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "JoinRequest" WHERE "id" = ${opts.joinRequestId} FOR UPDATE`;
     const request = await tx.joinRequest.findUnique({
       where: { id: opts.joinRequestId },
       select: { tripId: true, userId: true, partySize: true, trip: { select: { name: true, creatorId: true } } },
     });
     if (!request) return { ok: false as const, reason: 'INVALID_STATUS' as const };
+    await tx.$queryRaw`SELECT "id" FROM "Trip" WHERE "id" = ${request.tripId} FOR UPDATE`;
 
     const existing = await tx.tripMember.findUnique({
-      where: { tripId_userId: { tripId: request.tripId, userId: request.userId } },
-      select: { id: true },
+      where: { tripId_userId: { tripId: request.tripId, userId: request.userId } }, select: { id: true },
     });
     if (existing) return { ok: false as const, reason: 'ALREADY_MEMBER' as const };
+
+    const normalize = (value: string | null | undefined) => (value ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const seatKeys = (a: AllocationInput) => {
+      if (!a.vehicleNumber || !a.seatNumber) return [];
+      const scope = `${a.dayNumber}:${a.tripTimelineStopId ?? ''}:${normalize(a.transitType)}:${normalize(a.vehicleNumber)}`;
+      return a.seatNumber.split(/[,;]+/).map(seat => `${scope}:${normalize(seat)}`);
+    };
+    const occupied = await tx.tripMemberAllocation.findMany({ where: { tripMember: { tripId: request.tripId } } });
+    const seats = new Set(occupied.flatMap(seatKeys));
+    for (const allocation of opts.allocations) {
+      for (const seat of seatKeys(allocation)) {
+        if (seats.has(seat)) return { ok: false as const, reason: 'SEAT_ALLOCATION_CONFLICT' as const };
+        seats.add(seat);
+      }
+    }
 
     const moved = await tx.joinRequest.updateMany({
       where: { id: opts.joinRequestId, status: { in: ['PAYMENT_COMPLETED', 'ALLOCATION_PENDING'] } },

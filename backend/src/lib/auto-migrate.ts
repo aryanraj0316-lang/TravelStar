@@ -17,8 +17,8 @@ import { logger } from './logger';
 // Safety:
 // - `migrate deploy` only applies migrations not yet recorded, in order, and
 //   holds a Postgres advisory lock, so concurrent instances serialise.
-// - It never throws or blocks boot indefinitely: a failure is logged loudly
-//   and the server starts anyway (no worse than before), with a timeout.
+// - Advisory-lock timeouts are retried a bounded number of times. Any final
+//   failure is logged and prevents the server from accepting traffic.
 // - A migration left FAILED by an interrupted earlier attempt (P3009) blocks
 //   every later deploy. For migrations written to be re-runnable (listed in
 //   RERUNNABLE_MIGRATIONS — every statement guarded), it is marked rolled
@@ -31,6 +31,7 @@ const RERUNNABLE_MIGRATIONS = new Set([
   '20261029090000_payment_order_history',
 ]);
 const TIMEOUT_MS = 120_000;
+const LOCK_RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
 
 function prismaCli(): string {
   return require.resolve('prisma/build/index.js');
@@ -53,6 +54,7 @@ export function migrationEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     try {
       const url = new URL(env.DATABASE_URL);
       url.hostname = url.hostname.replace('-pooler.', '.');
+      if (url.hostname === 'pooled.db.prisma.io') url.hostname = 'db.prisma.io';
       url.searchParams.delete('pgbouncer');
       env.DIRECT_URL = url.toString();
     } catch {
@@ -83,6 +85,20 @@ function runPrisma(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: numb
   });
 }
 
+async function deployWithLockRetry(env: NodeJS.ProcessEnv): Promise<{ code: number | null; output: string }> {
+  for (let attempt = 0; ; attempt++) {
+    const result = await runPrisma(['migrate', 'deploy'], env);
+    const delay = LOCK_RETRY_DELAYS_MS[attempt];
+    // Prisma's advisory-lock wait is fixed at ten seconds. Retry only this
+    // transient failure; SQL errors and other connection failures still fail boot.
+    if (result.code === 0 || delay === undefined || !result.output.includes('P1002') || !result.output.includes('pg_advisory_lock')) {
+      return result;
+    }
+    logger.warn(`[auto-migrate] Migration lock is busy; retrying in ${delay / 1000}s (${attempt + 1}/${LOCK_RETRY_DELAYS_MS.length})`);
+    await new Promise<void>((resolve) => setTimeout(resolve, delay));
+  }
+}
+
 /** Names of migrations Prisma reports as failed in a P3009 error. */
 export function failedMigrationsIn(output: string): string[] {
   if (!output.includes('P3009')) return [];
@@ -95,7 +111,7 @@ export async function applyPendingMigrations(opts: { force?: boolean } = {}): Pr
 
   const env = migrationEnv(process.env);
   try {
-    let result = await runPrisma(['migrate', 'deploy'], env);
+    let result = await deployWithLockRetry(env);
 
     if (result.code !== 0) {
       const failed = failedMigrationsIn(result.output);
@@ -105,7 +121,7 @@ export async function applyPendingMigrations(opts: { force?: boolean } = {}): Pr
         for (const name of failed) {
           await runPrisma(['migrate', 'resolve', '--rolled-back', name], env);
         }
-        result = await runPrisma(['migrate', 'deploy'], env);
+        result = await deployWithLockRetry(env);
       }
     }
 
@@ -114,7 +130,7 @@ export async function applyPendingMigrations(opts: { force?: boolean } = {}): Pr
       logger.info(applied.length ? `[auto-migrate] Applied: ${applied.join(', ')}` : '[auto-migrate] Database schema is up to date');
       return true;
     }
-    logger.error(`[auto-migrate] prisma migrate deploy FAILED — the database is behind the code:\n${result.output}`);
+    logger.error(`[auto-migrate] prisma migrate deploy FAILED:\n${result.output}`);
     return false;
   } catch (e) {
     logger.error('[auto-migrate] Could not run migrations:', e);

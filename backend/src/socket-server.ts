@@ -163,7 +163,7 @@ export function createSocketServer(httpServer: HttpServer): Server {
 
     const sendMessageSchema = z.object({
       chatRoomId: z.string().min(1),
-      content: z.string().max(4000).default(''),
+      content: z.string().trim().max(4000).default(''),
       mediaType: z.enum(['NONE', 'IMAGE', 'VOICE', 'LOCATION']).optional(),
       mediaUrl: z.string().nullable().optional(),
       // Set only for mediaType: 'LOCATION' — a shared meeting-point/live pin.
@@ -173,8 +173,15 @@ export function createSocketServer(httpServer: HttpServer): Server {
 
     socket.on('sendMessage', async (raw: unknown) => {
       const parsed = sendMessageSchema.safeParse(raw);
-      if (!parsed.success) return;
+      if (!parsed.success) {
+        socket.emit('sendMessageError', { message: 'Messages must be under 4,000 characters and use valid media.' });
+        return;
+      }
       const { chatRoomId, content, mediaType, mediaUrl, latitude, longitude } = parsed.data;
+      if (!content && (!mediaType || mediaType === 'NONE')) {
+        socket.emit('sendMessageError', { message: 'Write a message before sending.' });
+        return;
+      }
       const isLocation = mediaType === 'LOCATION';
       if (isLocation && (latitude == null || longitude == null)) {
         socket.emit('sendMessageError', { message: 'Location messages require latitude and longitude.' });
@@ -250,6 +257,14 @@ export function createSocketServer(httpServer: HttpServer): Server {
         const inquiryTripId = chatRoom?.inquiryTripId ?? null;
         const inquiryOrganizerId = chatRoom?.inquiryTrip?.creatorId ?? null;
 
+        // Deleting a DM removes it from one inbox, rather than blocking the
+        // other person from starting a new conversation with a new message.
+        if (chatRoom && !chatRoom.isGroup && chatRoom.dmUserAId && chatRoom.dmUserBId) {
+          await prisma.chatRoomMember.createMany({
+            data: [chatRoom.dmUserAId, chatRoom.dmUserBId].map(id => ({ chatRoomId: effectiveChatRoomId, userId: id })),
+            skipDuplicates: true,
+          });
+        }
         const recipients = await prisma.chatRoomMember.findMany({ where: { chatRoomId: effectiveChatRoomId }, select: { userId: true } });
         await Promise.all(recipients.map(async member => {
           if (!await blockedBetween(userId, member.userId)) io.to(member.userId).emit('messageReceived', { roomId: effectiveChatRoomId, message: newMsg, inquiryTripId, inquiryOrganizerId });

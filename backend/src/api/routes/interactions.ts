@@ -33,24 +33,19 @@ router.post('/like', async (req, res) => {
   const uid = requireUserId(req);
 
   try {
-    // Check if already liked
-    const existing = await prisma.tripLike.findUnique({
-      where: {
-        tripId_userId: { tripId, userId: uid },
-      },
+    const result = await prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Trip" WHERE "id" = ${tripId} FOR UPDATE`;
+      if (!rows.length) return null;
+      const existing = await tx.tripLike.findUnique({ where: { tripId_userId: { tripId, userId: uid } } });
+      if (existing) {
+        await tx.tripLike.delete({ where: { id: existing.id } });
+        return { liked: false, message: 'Trip unliked' };
+      }
+      await tx.tripLike.create({ data: { tripId, userId: uid } });
+      return { liked: true, message: 'Trip liked' };
     });
-
-    if (existing) {
-      // Unlike
-      await prisma.tripLike.delete({ where: { id: existing.id } });
-      return res.status(200).json({ ok: true, data: { liked: false, message: 'Trip unliked' } });
-    } else {
-      // Like
-      await prisma.tripLike.create({
-        data: { tripId, userId: uid },
-      });
-      return res.status(201).json({ ok: true, data: { liked: true, message: 'Trip liked' } });
-    }
+    if (!result) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Trip not found.' } });
+    return res.status(result.liked ? 201 : 200).json({ ok: true, data: result });
   } catch (err) {
     logger.warn('[Interactions] Like toggle error:', err);
     return res.status(500).json({ ok: false, error: { code: 'INTERNAL', message: 'Failed to toggle like' } });
@@ -131,6 +126,10 @@ router.post('/join-request', async (req, res) => {
     const trip = await prisma.trip.findUnique({ where: { id: tripId } });
     if (!trip || trip.status === 'CANCELLED') {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
+    }
+    if (trip.privacy !== 'PUBLIC' && trip.creatorId !== userId) {
+      const member = await prisma.tripMember.findUnique({ where: { tripId_userId: { tripId, userId } }, select: { id: true } });
+      if (!member) return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'This trip requires an invitation from its organizer.' } });
     }
     if (trip.creatorId === userId) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'You cannot request to join your own trip.' } });

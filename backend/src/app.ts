@@ -36,6 +36,7 @@ import chatRoutes from './api/routes/chats';
 import feedRoutes from './api/routes/feed';
 import consentRoutes from './api/routes/consent';
 import bookingRoutes from './api/routes/bookings';
+import mediaRoutes from './api/routes/media';
 import { errorHandler } from './middleware/error';
 
 const app = express();
@@ -213,6 +214,7 @@ app.use('/api/v1/chats', chatRoutes);
 app.use('/api/v1/feed', feedRoutes);
 app.use('/api/v1/consent', consentRoutes);
 app.use('/api/v1/bookings', bookingRoutes);
+app.use('/api/v1/media', mediaRoutes);
 
 // Liveness — no dependencies. If the process is up, this returns 200.
 app.get('/health', (req, res) => {
@@ -232,18 +234,22 @@ app.get('/health', (req, res) => {
 // Readiness — checks the dependencies the app needs to serve traffic
 // (docs/REMEDIATION.md Phase 11). Returns 503 while the DB is unreachable
 // so a load balancer stops routing to this instance.
+// Share a short-lived dependency probe across health checks. One real DB
+// query checks connectivity and migration state; failed probes retry sooner.
+let readinessProbe: Promise<{ ready: boolean; privacy: { completedAt: Date | null; phase: string } | null }> | undefined;
+let readinessCheckedAt = 0;
+let readinessTtl = 0;
 app.get('/ready', async (req, res) => {
-  const checks: Record<string, 'ok' | 'fail'> = {};
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-    checks.database = 'ok';
-  } catch {
-    checks.database = 'fail';
+  if (!readinessProbe || Date.now() - readinessCheckedAt >= readinessTtl) {
+    readinessCheckedAt = Date.now();
+    readinessTtl = 30_000;
+    readinessProbe = prisma.privacyMaintenanceState
+      .findUnique({ where: { id: 'private-chat-v1' }, select: { completedAt: true, phase: true } })
+      .then(privacy => ({ ready: true, privacy }))
+      .catch(() => { readinessTtl = 5_000; return { ready: false, privacy: null }; });
   }
-  const ready = Object.values(checks).every((c) => c === 'ok');
-  const privacy = await prisma.privacyMaintenanceState
-    .findUnique({ where: { id: 'private-chat-v1' }, select: { completedAt: true, phase: true } })
-    .catch(() => null);
+  const { ready, privacy } = await readinessProbe;
+  const checks = { database: ready ? 'ok' : 'fail' };
   res
     .status(ready ? 200 : 503)
     .json({

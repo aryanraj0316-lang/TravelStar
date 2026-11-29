@@ -4,12 +4,12 @@
 # by the server itself at start-up (src/lib/auto-migrate.ts).
 
 # ---------- deps ----------
-FROM node:20-bookworm-slim AS deps
+FROM node:22-bookworm-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json* ./
 COPY prisma ./prisma
 # argon2 compiles a native addon via node-gyp, which needs python3/make/g++ —
-# none of which node:20-bookworm-slim ships. Build-stage only: the runtime
+# none of which node:22-bookworm-slim ships. Build-stage only: the runtime
 # stage below never installs these, so the final image stays slim.
 # openssl here too, not only at runtime: Prisma downloads its engines during
 # `npm ci` for the OpenSSL it detects. Without openssl it falls back to the
@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 RUN npm ci
 
 # ---------- build ----------
-FROM node:20-bookworm-slim AS build
+FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
@@ -31,7 +31,7 @@ RUN npm run build \
  && npm prune --omit=dev
 
 # ---------- runtime ----------
-FROM node:20-bookworm-slim AS runtime
+FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
@@ -47,6 +47,9 @@ COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build --chown=node:node /app/prisma ./prisma
 COPY --from=build /app/package.json ./package.json
+
+# The local upload fallback must be writable by the runtime user.
+RUN mkdir -p /app/uploads && chown node:node /app/uploads
 
 USER node
 EXPOSE 5000

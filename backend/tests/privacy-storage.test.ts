@@ -5,13 +5,17 @@ import {
   DeleteObjectsCommand,
   GetBucketVersioningCommand,
   ListObjectVersionsCommand,
+  PutObjectCommand,
 } from '@aws-sdk/client-s3';
 import {
   eraseUserObjects,
   eraseLegacyChatNamespace,
   legacyChatKey,
   eraseLegacyChatObject,
+  listLegacyChatObjects,
+  storeStoryMedia,
 } from '../src/lib/object-storage';
+import { env } from '../src/config/env';
 import { eraseLocalMedia, localMediaFilename } from '../src/services/account-erasure';
 import fs from 'fs/promises';
 jest.mock('../src/config/env', () => ({
@@ -29,7 +33,50 @@ jest.mock('fs/promises', () => ({
   __esModule: true,
   default: { readdir: jest.fn(), rm: jest.fn().mockResolvedValue(undefined) },
 }));
+beforeEach(() => { delete env.OBJECT_STORAGE_ENDPOINT; });
 afterEach(() => jest.restoreAllMocks());
+
+test('R2 cleans current objects and inventories legacy media without unsupported versioning calls', async () => {
+  env.OBJECT_STORAGE_ENDPOINT = 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com';
+  const sent: any[] = [];
+  jest.spyOn(S3Client.prototype, 'send').mockImplementation((async (command: any) => {
+    sent.push(command);
+    if (command instanceof GetBucketVersioningCommand || command instanceof ListObjectVersionsCommand) {
+      throw Object.assign(new Error('unsupported bucket API'), { name: 'AccessDenied' });
+    }
+    if (command instanceof ListObjectsV2Command) {
+      return { Contents: [{ Key: command.input.Prefix === 'chat-media/' ? 'chat-media/owner-123/photo.jpg' : `${command.input.Prefix}photo.jpg` }] };
+    }
+    return {};
+  }) as any);
+  await expect(eraseUserObjects('owner-123')).resolves.toBeUndefined();
+  const inventory: string[] = [];
+  for await (const keys of listLegacyChatObjects()) inventory.push(...keys);
+  expect(inventory).toEqual(['chat-media/owner-123/photo.jpg']);
+  expect(sent.filter(c => c instanceof DeleteObjectsCommand)).toHaveLength(5);
+  expect(sent.some(c => c instanceof GetBucketVersioningCommand || c instanceof ListObjectVersionsCommand)).toBe(false);
+});
+
+test('a hostname that only resembles R2 does not bypass versioning permission failures', async () => {
+  env.OBJECT_STORAGE_ENDPOINT = 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com.evil.invalid';
+  jest.spyOn(S3Client.prototype, 'send').mockImplementation((async (command: any) => {
+    if (command instanceof GetBucketVersioningCommand) throw Object.assign(new Error('denied'), { name: 'AccessDenied' });
+    return {};
+  }) as any);
+  await expect(eraseUserObjects('owner-123')).rejects.toThrow('denied');
+});
+
+test('direct story uploads persist bytes and content type under the authenticated owner prefix', async () => {
+  const send = jest.spyOn(S3Client.prototype, 'send').mockResolvedValue({} as never);
+  const bytes = Buffer.from('test image bytes');
+  const result = await storeStoryMedia('owner-123', bytes, 'image/png');
+  const command = send.mock.calls[0]![0] as PutObjectCommand;
+  expect(command).toBeInstanceOf(PutObjectCommand);
+  expect(command.input.Body).toBe(bytes);
+  expect(command.input.ContentType).toBe('image/png');
+  expect(command.input.Key).toMatch(/^stories\/owner-123\/[0-9a-f-]+\.png$/);
+  expect(result.publicUrl).toBe(`https://media.fixture/${command.input.Key}`);
+});
 
 test('legacy revocation stays pending until the original public URL is actually unavailable', async () => {
   jest.spyOn(S3Client.prototype, 'send').mockResolvedValue({} as never);

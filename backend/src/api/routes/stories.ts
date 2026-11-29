@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { remoteMediaUrl } from '../../lib/validators';
-import { ObjectStorageNotConfiguredError, createStoryMediaUploadUrl } from '../../lib/object-storage';
+import { ObjectStorageNotConfiguredError, createStoryMediaUploadUrl, isObjectStorageConfigured, storeStoryMedia } from '../../lib/object-storage';
 import prisma from '../../services/db';
 import { logger } from '../../lib/logger';
 import { requireUserId } from '../../lib/auth-context';
@@ -196,15 +196,14 @@ router.post('/:id/like', async (req, res) => {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Story not found.' } });
     }
 
-    const existing = await prisma.storyLike.findUnique({
-      where: { storyId_userId: { storyId, userId } },
-    });
-
-    const { liked, totalLikes } = await prisma.$transaction(async (tx) => {
+    const identity = await viewerIdentity(userId);
+    const result = await prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "TravelStory" WHERE "id" = ${storyId} FOR UPDATE`;
+      if (!rows.length) return null;
+      const existing = await tx.storyLike.findUnique({ where: { storyId_userId: { storyId, userId } } });
       if (existing) {
         await tx.storyLike.delete({ where: { id: existing.id } });
       } else {
-        const identity = await viewerIdentity(userId);
         await tx.storyLike.create({
           data: { storyId, userId, userName: identity.userName, userAvatar: identity.userAvatar },
         });
@@ -213,7 +212,8 @@ router.post('/:id/like', async (req, res) => {
       await tx.travelStory.update({ where: { id: storyId }, data: { likesCount: total } });
       return { liked: !existing, totalLikes: total };
     });
-
+    if (!result) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Story not found.' } });
+    const { liked, totalLikes } = result;
     return res.status(200).json({ ok: true, data: { liked, totalLikes, likesCount: totalLikes } });
   } catch (err) {
     logger.warn('[Stories] Like error:', err);
@@ -358,13 +358,17 @@ router.post('/upload-direct', async (req, res) => {
         error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: `Cannot store ${contentType}.` },
       });
     }
+    const buffer = Buffer.from(base64, 'base64');
+    if (isObjectStorageConfigured()) {
+      const stored = await storeStoryMedia(requireUserId(req), buffer, contentType);
+      return res.status(200).json({ ok: true, data: stored });
+    }
     const filename = `story-${requireUserId(req)}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
     const uploadDir = path.join(process.cwd(), 'uploads');
     if (!fs.existsSync(uploadDir)) {
       fs.mkdirSync(uploadDir, { recursive: true });
     }
     const filePath = path.join(uploadDir, filename);
-    const buffer = Buffer.from(base64, 'base64');
     fs.writeFileSync(filePath, buffer);
 
     // MEDIA_PUBLIC_BASE_URL is what makes this survive deployment: behind a

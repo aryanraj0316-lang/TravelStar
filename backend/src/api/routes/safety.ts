@@ -98,7 +98,6 @@ router.get('/sos', async (req, res) => {
 });
 
 const sosSchema = z.object({
-  userName: z.string().trim().max(100).optional(),
   latitude: z.number().min(-90).max(90),
   longitude: z.number().min(-180).max(180),
   message: z.string().trim().max(500).optional(),
@@ -116,7 +115,7 @@ router.post('/sos', sosLimiter, async (req, res) => {
   const userId = requireUserId(req);
   const parsed = sosSchema.safeParse(req.body);
   if (!parsed.success) return validationError(res, parsed.error.issues);
-  const { userName, latitude, longitude, message, accuracyMeters, capturedAt, isStale } = parsed.data;
+  const { latitude, longitude, message, accuracyMeters, capturedAt, isStale } = parsed.data;
 
   try {
     const audience = await resolveSosAudience(userId, { lat: latitude, lng: longitude });
@@ -145,7 +144,6 @@ router.post('/sos', sosLimiter, async (req, res) => {
 
     const alerting = await prisma.user.findUnique({ where: { id: userId }, include: { profile: true } });
     const displayName =
-      userName ||
       (alerting?.profile
         ? `${alerting.profile.firstName} ${alerting.profile.lastName || ''}`.trim()
         : (alerting?.email?.split('@')[0] ?? 'A traveller'));

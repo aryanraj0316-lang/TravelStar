@@ -248,6 +248,7 @@ router.post('/:tripId/approve-and-allocate', async (req, res) => {
       })),
     });
     if (!admitted.ok) {
+      if (admitted.reason === 'SEAT_ALLOCATION_CONFLICT') return fail(res, 409, 'CONFLICT', 'That vehicle seat is already allocated. Choose a different seat.');
       return admitted.reason === 'ALREADY_MEMBER'
         ? fail(res, 409, 'ALREADY_CONFIRMED', 'This traveller is already confirmed on the trip.')
         : fail(res, 409, 'INVALID_STATUS', 'This booking is not awaiting allocation (it may have been cancelled).');

@@ -122,19 +122,20 @@ async function eraseLegacySources(strict: boolean) {
 export async function advancePrivateChatMigration() {
   const id = 'private-chat-v1';
   const state = await prisma.privacyMaintenanceState.findUnique({ where: { id } });
-  if (!state || state.completedAt) return;
+  if (!state) return false;
+  if (state.completedAt) return true;
   await migrateLegacyChatMedia({ strictCleanup: false, knownSourcesOnly: true });
   const remaining = await prisma.message.count({
     where: { mediaUrl: { not: null }, NOT: { mediaUrl: { startsWith: 'chat-private:' } } },
   });
-  if (remaining) return;
+  if (remaining) return false;
   if (Date.now() < state.readyAfter.getTime()) {
     await prisma.privacyMaintenanceState.update({ where: { id }, data: { phase: 'WAITING_UPLOAD_EXPIRY' } });
-    return;
+    return false;
   }
   if (!isObjectStorageConfigured()) {
     await prisma.privacyMaintenanceState.update({ where: { id }, data: { phase: 'AWAITING_STORAGE' } });
-    return;
+    return false;
   }
   if (!state.inventoriedAt) {
     for await (const keys of listLegacyChatObjects()) {
@@ -155,26 +156,35 @@ export async function advancePrivateChatMigration() {
       where: { id },
       data: { completedAt: new Date(), phase: 'COMPLETE' },
     });
+    return true;
   }
+  return false;
 }
 
 let timer: ReturnType<typeof setInterval> | undefined;
 let running = false;
 export function startPrivacyMaintenance() {
+  let migrationComplete = false;
+  let lastRetentionCleanup = 0;
   const run = async () => {
     if (running) return;
     running = true;
     try {
       await runMediaErasureJobs();
-      await prisma.travelStory.deleteMany({ where: { createdAt: { lte: new Date(Date.now() - 86_400_000) } } });
-      const safetyRetention = new Date(Date.now() - 180 * 86400_000);
-      await prisma.safetyReport.deleteMany({ where: { createdAt: { lt: safetyRetention } } });
-      await prisma.moderationAction.deleteMany({ where: { createdAt: { lt: safetyRetention } } });
+      // Listings already hide expired stories. Hourly physical retention
+      // cleanup avoids three idle database writes every minute.
+      if (Date.now() - lastRetentionCleanup >= 3600_000) {
+        await prisma.travelStory.deleteMany({ where: { createdAt: { lte: new Date(Date.now() - 86_400_000) } } });
+        const safetyRetention = new Date(Date.now() - 180 * 86400_000);
+        await prisma.safetyReport.deleteMany({ where: { createdAt: { lt: safetyRetention } } });
+        await prisma.moderationAction.deleteMany({ where: { createdAt: { lt: safetyRetention } } });
+        lastRetentionCleanup = Date.now();
+      }
     } catch (e) {
       logger.error('[privacy] Erasure worker failed', e);
     }
     try {
-      await advancePrivateChatMigration();
+      if (!migrationComplete) migrationComplete = await advancePrivateChatMigration();
     } catch {
       logger.warn('[privacy] Legacy chat migration will retry with server storage credentials');
     } finally {

@@ -7,6 +7,9 @@ import { ApiError } from '../lib/http';
 import { ApiErrorCode } from '../types/api-error-codes';
 
 function fromKnownError(err: unknown): { statusCode: number; code: ApiErrorCode; message: string; details?: unknown } {
+  if (err && typeof err === 'object' && 'type' in err && err.type === 'entity.too.large') {
+    return { statusCode: 413, code: 'VALIDATION_FAILED', message: 'The uploaded file is too large.' };
+  }
   if (err instanceof ApiError) {
     return { statusCode: err.statusCode, code: err.code, message: err.message, details: err.details };
   }

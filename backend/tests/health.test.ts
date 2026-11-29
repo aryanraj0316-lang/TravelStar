@@ -27,4 +27,26 @@ describe('health & readiness endpoints', () => {
       expect(res.body.data.ready).toBe(true);
     }
   });
+
+  it('shares probes, detects a later database failure, and retries recovery after five seconds', async () => {
+    let now = Date.now() + 31_000;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const probe = jest.spyOn(prisma.privacyMaintenanceState, 'findUnique').mockResolvedValue(null);
+    try {
+      expect((await request(app).get('/ready')).status).toBe(200);
+      expect((await request(app).get('/ready')).status).toBe(200);
+      expect(probe).toHaveBeenCalledTimes(1);
+      now += 31_000;
+      probe.mockRejectedValueOnce(new Error('database unavailable'));
+      const failed = await request(app).get('/ready');
+      expect(failed.status).toBe(503);
+      expect(failed.body.data.checks.database).toBe('fail');
+      now += 5_001;
+      expect((await request(app).get('/ready')).status).toBe(200);
+      expect(probe).toHaveBeenCalledTimes(3);
+    } finally {
+      probe.mockRestore();
+      clock.mockRestore();
+    }
+  });
 });

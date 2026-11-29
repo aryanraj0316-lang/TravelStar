@@ -3,6 +3,8 @@ import app from '../src/app';
 import { admitAllocatedMember, holdSeatsForRequest } from '../src/services/trip-membership';
 import { travellers } from './traveller-details-fixture';
 
+let nextSeat = 0;
+
 /**
  * Makes `travellerToken`'s user a confirmed member of `tripId` through the
  * real booking flow — consent, payment (via the development payment bypass
@@ -45,7 +47,7 @@ export async function bookAsMember(
   const admitted = await admitAllocatedMember({
     joinRequestId: joinRequest.id,
     bookingReferenceToken: token,
-    allocations: [{ dayNumber: 1, checkpointName: 'Start', hotelName: 'Test Hotel', roomNumber: '101', vehicleNumber: 'BUS-1', seatNumber: '1' }],
+    allocations: [{ dayNumber: 1, checkpointName: 'Start', hotelName: 'Test Hotel', roomNumber: '101', vehicleNumber: 'BUS-1', seatNumber: String(++nextSeat) }],
   });
   if (!admitted.ok) return { status: 409, body: { ok: false, error: { code: admitted.reason } } };
   return { status: 200, body: { ok: true, data: { joinRequestId: joinRequest.id, chatRoomId: admitted.chatRoomId } } };

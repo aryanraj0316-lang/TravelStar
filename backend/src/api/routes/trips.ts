@@ -850,7 +850,7 @@ const createTripSchema = z
     cities: z.array(z.string().trim().min(1)).min(1).max(20),
     startDate: z.coerce.date(),
     endDate: z.coerce.date(),
-    budget: z.number().positive(),
+    budget: z.number().nonnegative().max(9_999_999_999.99),
     totalSeats: z.number().int().min(1).max(500),
     meetingPoint: z.string().trim().min(1).max(300),
     guideIncluded: z.boolean().default(false),
@@ -1078,7 +1078,7 @@ const updateTripSchema = z.object({
   name: z.string().trim().min(1).max(200).optional(),
   description: z.string().trim().max(2000).optional(),
   meetingPoint: z.string().trim().min(1).max(300).optional(),
-  budget: z.coerce.number().positive().optional(),
+  budget: z.coerce.number().nonnegative().max(9_999_999_999.99).optional(),
   // Every edit is re-accepted against the code of conduct: what the
   // organizer agreed to must match the trip as it now stands.
   organizerAgreement: organizerAgreementInputSchema,
@@ -1445,7 +1445,10 @@ router.post('/:id/announcements', async (req, res) => {
     const callerId = requireUserId(req);
     const trip = await prisma.trip.findUnique({
       where: { id: tripId },
-      include: { members: { select: { userId: true } } },
+      include: {
+        members: { select: { userId: true } },
+        requests: { where: { status: { in: ['PAYMENT_COMPLETED', 'ALLOCATION_PENDING', 'CONFIRMED'] } }, select: { userId: true } },
+      },
     });
     if (!trip) {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found' } });
@@ -1456,7 +1459,7 @@ router.post('/:id/announcements', async (req, res) => {
         .json({ ok: false, error: { code: 'FORBIDDEN', message: 'Only the trip organizer can post announcements.' } });
     }
 
-    const recipientIds = trip.members.map((m) => m.userId).filter((uid) => uid !== callerId);
+    const recipientIds = [...new Set([...trip.members, ...trip.requests].map(m => m.userId))].filter(uid => uid !== callerId);
     if (recipientIds.length > 0) {
       await prisma.notification.createMany({
         data: recipientIds.map((userId) => ({

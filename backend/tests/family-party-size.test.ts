@@ -54,7 +54,7 @@ describe('Family Connect Midway party-size seat claiming', () => {
         budget: 1000,
         totalSeats: 5,
         meetingPoint: 'Jaipur Junction',
-        privacy: 'PRIVATE',
+        privacy: 'PUBLIC',
       });
     expect(tripRes.status).toBe(201);
     const tripId = tripRes.body.data.id;
@@ -136,7 +136,7 @@ describe('Family Connect Midway party-size seat claiming', () => {
         totalSeats: 6,
         availableSeats: 6,
         meetingPoint: 'Panaji',
-        privacy: 'PRIVATE',
+        privacy: 'PUBLIC',
       },
     });
     const tripId = createdTrip.id;
@@ -218,7 +218,7 @@ describe('Family Connect Midway party-size seat claiming', () => {
         budget: 1000,
         totalSeats: 2,
         meetingPoint: 'Mapusa',
-        privacy: 'PRIVATE',
+        privacy: 'PUBLIC',
       });
     const tripId = tripRes.body.data.id;
     createdTripIds.push(tripId);

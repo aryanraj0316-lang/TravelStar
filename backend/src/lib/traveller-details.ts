@@ -55,6 +55,19 @@ export const travellerDetailsSchema = z
     if (!lead.emergencyContactPhone) {
       ctx.addIssue({ code: 'custom', path: [0, 'emergencyContactPhone'], message: 'Emergency contact number is required' });
     }
+    const comparePhone = (value: string) => {
+      const digits = value.replace(/\D/g, '');
+      return digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits;
+    };
+    const ids = new Set<string>();
+    list.forEach((person, index) => {
+      if (person.phone && person.emergencyContactPhone && comparePhone(person.phone) === comparePhone(person.emergencyContactPhone)) {
+        ctx.addIssue({ code: 'custom', path: [index, 'emergencyContactPhone'], message: 'Give another person’s number as the emergency contact' });
+      }
+      const id = `${person.idType}:${person.idNumber.replace(/[ -]/g, '').toUpperCase()}`;
+      if (ids.has(id)) ctx.addIssue({ code: 'custom', path: [index, 'idNumber'], message: 'Each traveller needs their own ID number' });
+      ids.add(id);
+    });
   });
 
 /** Reads the stored JSON column back; anything malformed counts as missing. */

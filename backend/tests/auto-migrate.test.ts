@@ -34,4 +34,9 @@ describe('migrationEnv', () => {
     const env = migrationEnv({ DATABASE_URL: 'postgresql://u:p@localhost:5432/db' });
     expect(env.DIRECT_URL).toBe('postgresql://u:p@localhost:5432/db');
   });
+
+  it('derives Prisma Postgres direct connections from its pooled endpoint', () => {
+    const env = migrationEnv({ DATABASE_URL: 'postgres://u:p@pooled.db.prisma.io:5432/postgres?sslmode=require' });
+    expect(env.DIRECT_URL).toBe('postgres://u:p@db.prisma.io:5432/postgres?sslmode=require');
+  });
 });

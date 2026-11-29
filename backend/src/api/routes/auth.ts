@@ -6,6 +6,7 @@ import { updatePrivateProfile } from '../../services/location-privacy';
 import { removeUserLocation } from '../../lib/presence-store';
 import { Router, type Request } from 'express';
 import { z } from 'zod';
+import { Prisma } from '@prisma/client';
 import { remoteMediaUrl } from '../../lib/validators';
 import prisma from '../../services/db';
 import { logger } from '../../lib/logger';
@@ -209,6 +210,16 @@ router.post('/register', async (req, res) => {
       data: { token: accessToken, refreshToken, user: toClientProfile(user as unknown as UserWithRelations) },
     });
   } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target : [];
+      if (target.includes('email') || target.includes('phoneNumber')) {
+        const phone = target.includes('phoneNumber');
+        return res.status(409).json({ ok: false, error: {
+          code: phone ? 'PHONE_ALREADY_REGISTERED' : 'EMAIL_ALREADY_REGISTERED',
+          message: 'An account with these details already exists. Please sign in.',
+        } });
+      }
+    }
     logger.error('[Auth] Registration failed:', err);
     return res
       .status(500)
@@ -578,7 +589,7 @@ const updateProfileSchema = z.object({
   gender: z.string().trim().max(40).optional(),
   bio: z.string().trim().max(500).optional(),
   phoneNumber: z.string().trim().max(30).optional(),
-  emergencyContact: z.string().trim().max(30).optional(),
+  emergencyContact: z.string().trim().max(30).refine(v => !v || /^\+?[0-9][0-9 -]{6,18}[0-9]$/.test(v), 'Enter a valid emergency contact number').optional(),
   languages: z.union([z.string(), z.array(z.string())]).optional(),
   travelStyles: z.union([z.string(), z.array(z.string())]).optional(),
   pushNotifications: z.boolean().optional(),
@@ -622,21 +633,19 @@ router.put('/profile', async (req, res) => {
     const userId = requireUserId(req);
 
     if (updates.phoneNumber !== undefined) {
-      // This is the number the account signs in with, so it can be changed
-      // but never cleared, and only to a valid Indian mobile no one else
-      // holds — anything else would lock the owner out of their account.
+      // Changing the sign-in number requires a verification flow. Until
+      // one is available, a profile edit can only retain the same number.
       const phoneNumber = normalizeIndianMobile(updates.phoneNumber);
       if (!phoneNumber) {
         return res.status(400).json({ ok: false, error: { code: 'INVALID_PHONE', message: INDIAN_MOBILE_ERROR } });
       }
-      const holder = await prisma.user.findUnique({ where: { phoneNumber }, select: { id: true } });
-      if (holder && holder.id !== userId) {
-        return res.status(409).json({
+      const owner = await prisma.user.findUnique({ where: { id: userId }, select: { phoneNumber: true } });
+      if (owner?.phoneNumber !== phoneNumber) {
+        return res.status(403).json({
           ok: false,
-          error: { code: 'PHONE_ALREADY_REGISTERED', message: 'This mobile number is already used by another account.' },
+          error: { code: 'FORBIDDEN', message: 'Changing your sign-in number requires verification. Contact support for help.' },
         });
       }
-      await prisma.user.update({ where: { id: userId }, data: { phoneNumber } });
     }
 
     const profileData: Record<string, unknown> = {};

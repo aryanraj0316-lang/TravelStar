@@ -19,7 +19,7 @@ export function calculateMidwayPrice(
   toCity: string
 ): MidwayPriceResult {
   const fromIndex = cities.indexOf(fromCity);
-  const toIndex = cities.indexOf(toCity);
+  const toIndex = cities.findIndex((city, index) => index > fromIndex && city === toCity);
 
   if (fromIndex === -1 || toIndex === -1 || fromIndex >= toIndex) {
     return { ok: false, reason: 'INVALID_SEGMENT' };

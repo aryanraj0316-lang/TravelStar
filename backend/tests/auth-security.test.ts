@@ -292,18 +292,27 @@ describe('Changing the mobile number on the profile', () => {
       .put('/api/v1/auth/profile')
       .set('Authorization', `Bearer ${token}`)
       .send({ phoneNumber: taken });
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(403);
   });
 
-  it('saves a valid new number in canonical form', async () => {
+  it('requires verification before changing the sign-in number', async () => {
     const fresh = uniqueTestPhone();
+    const before = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
     const res = await request(app)
       .put('/api/v1/auth/profile')
       .set('Authorization', `Bearer ${token}`)
       .send({ phoneNumber: `+91 ${fresh}` });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(403);
     const user = await prisma.user.findUnique({ where: { id: userId } });
-    expect(user?.phoneNumber).toBe(`+91${fresh}`);
+    expect(user?.phoneNumber).toBe(before.phoneNumber);
+  });
+
+  it('accepts the existing number with equivalent formatting', async () => {
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    const res = await request(app).put('/api/v1/auth/profile')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ phoneNumber: `+91 ${user.phoneNumber!.slice(-10)}` });
+    expect(res.status).toBe(200);
   });
 });
 
