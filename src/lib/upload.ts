@@ -1,28 +1,20 @@
 import { Platform } from 'react-native';
 import { File, UploadType } from 'expo-file-system';
+import { apiService } from '../services/api';
 
-// Uploads a local file (from expo-image-picker, on device or web) directly
-// to a presigned URL (docs/REMEDIATION.md §8.2 — avatar upload). Never
-// routes the bytes through our own backend; the backend only hands out the
-// presigned URL (apiService.getAvatarUploadUrl).
-//
-// Two code paths: expo-file-system's `File.upload()` wraps a native upload
-// task (background-session-capable, doesn't hold the whole file in JS
-// memory) that's the right tool on iOS/Android. On web, the picker result's
-// URI is a `blob:`/`data:` URL and the Fetch API can PUT it directly —
-// simpler and doesn't depend on expo-file-system's native-module internals
-// behaving identically in a browser.
+// Native uploads go straight to the signed storage URL. Browsers use the
+// authenticated API for the same owned object key, so bucket CORS policies
+// cannot prevent a website upload. Both paths persist to object storage.
 export async function uploadFileToUrl(localUri: string, uploadUrl: string, contentType: string): Promise<void> {
   if (Platform.OS === 'web') {
-    const blob = await (await fetch(localUri)).blob();
-    const res = await fetch(uploadUrl, {
-      method: 'PUT',
-      body: blob,
-      headers: { 'Content-Type': contentType },
-    });
-    if (!res.ok) {
-      throw new Error(`Upload failed (${res.status}).`);
-    }
+    const response = await fetch(localUri);
+    if (!response.ok) throw new Error('Could not read the selected file.');
+    const blob = await response.blob();
+    if (blob.size > 20 * 1024 * 1024) throw new Error('Choose a file under 20 MB.');
+    const objectKey = decodeURIComponent(new URL(uploadUrl).pathname)
+      .match(/(?:^|\/)((?:avatars|trip-covers|guide-media|stories)\/[a-zA-Z0-9-]+\/[0-9a-f-]{36}\.[a-z]+)$/i)?.[1];
+    if (!objectKey) throw new Error('Invalid upload destination.');
+    await apiService.uploadOwnedMedia(objectKey, contentType, blob);
     return;
   }
 

@@ -705,6 +705,13 @@ export const apiService = {
   async uploadPrivateChatImage(chatRoomId: string, contentType: string, base64: string) {
     return request<{ mediaUrl: string }>('/chats/attachments', { method: 'POST', body: JSON.stringify({ chatRoomId, contentType, base64 }) });
   },
+
+  async uploadOwnedMedia(objectKey: string, contentType: string, bytes: Blob) {
+    return request<{ publicUrl: string }>(`/media/upload?objectKey=${encodeURIComponent(objectKey)}`, {
+      method: 'PUT', headers: { 'Content-Type': contentType }, body: bytes,
+      timeoutMs: 60000,
+    });
+  },
   async getPrivateChatImage(id: string) {
     return request<{ uri: string }>(`/chats/attachments/${id}`);
   },

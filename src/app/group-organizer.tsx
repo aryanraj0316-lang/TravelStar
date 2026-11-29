@@ -10,7 +10,7 @@ import { formatINR, parseMoney, type Money } from '@/lib/money';
 import { tripCoverImage } from '@/lib/trip-display';
 import { errorToastMessage, showPrompt, toast, useConfirm } from '@/lib/feedback';
 import { logger } from '@/lib/logger';
-import { uploadFileToUrl } from '@/lib/upload';
+import { usePrivateChatImage } from '@/hooks/use-private-chat-image';
 import { queryClient } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
 import { syncBadgeCount } from '@/lib/push';
@@ -453,6 +453,13 @@ const getTripDisplayImage = (trip: Trip) => {
   }
   return require('@/assets/images/hero-banner.jpg');
 };
+
+function InquiryPhoto({ mediaUrl }: { mediaUrl: string }) {
+  const uri = usePrivateChatImage(mediaUrl);
+  return uri
+    ? <Image source={{ uri }} style={styles.inquiryBubbleImage} resizeMode="cover" />
+    : <Text style={styles.inquiryBubbleText}>Photo unavailable</Text>;
+}
 
 export default function GroupOrganizerScreen() {
   const identityRevision = useIdentityRevision();
@@ -1702,9 +1709,7 @@ export default function GroupOrganizerScreen() {
     };
   }, [activeInquiryChat, profile?.id, profile?.name, identityRevision]);
 
-  // Photo attachment, mirroring the chat tab's flow: presigned upload when
-  // object storage is configured, otherwise the inline data URI so the
-  // message still sends.
+  // Inquiry photos use the same private attachment API as the chat tab.
   const handleSendInquiryPhoto = useCallback(async () => {
     if (!activeInquiryChat || inquiryPhotoUploading) return;
     setInquiryEmojiOpen(false);
@@ -1733,15 +1738,10 @@ export default function GroupOrganizerScreen() {
         asset.mimeType === 'image/png' || asset.mimeType === 'image/webp' ? asset.mimeType : 'image/jpeg';
 
       setInquiryPhotoUploading(true);
-      let mediaUrl = asset.uri;
-      try {
-        const { uploadUrl, publicUrl } = await apiService.getChatMediaUploadUrl(contentType);
-        await uploadFileToUrl(asset.uri, uploadUrl, contentType);
-        if (publicUrl) mediaUrl = publicUrl;
-      } catch (uploadErr) {
-        logger.warn('[GroupOrganizer] Chat media upload unavailable; sending inline:', uploadErr);
-        if (asset.base64) mediaUrl = `data:${contentType};base64,${asset.base64}`;
-      }
+      if (!asset.base64) throw new Error('Could not read this photo. Choose it again.');
+      const uploaded = await apiService.uploadPrivateChatImage(activeInquiryChat.chatRoomId, contentType, asset.base64);
+      if (!uploaded?.mediaUrl) throw new Error('Photo upload failed.');
+      const mediaUrl = uploaded.mediaUrl;
 
       socketService.sendMessage(activeInquiryChat.chatRoomId, '', 'IMAGE', mediaUrl);
       scrollInquiryToEnd();
@@ -4800,11 +4800,7 @@ export default function GroupOrganizerScreen() {
                         {msg.mediaType === 'IMAGE' && msg.mediaUrl ? (
                           // Without this an attachment arrived as an empty
                           // bubble — the text-only renderer had nothing to show.
-                          <Image
-                            source={{ uri: msg.mediaUrl }}
-                            style={styles.inquiryBubbleImage}
-                            resizeMode="cover"
-                          />
+                          <InquiryPhoto mediaUrl={msg.mediaUrl} />
                         ) : null}
                         {msg.content ? (
                           <Text
