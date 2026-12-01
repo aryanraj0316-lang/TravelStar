@@ -627,8 +627,8 @@ export const apiService = {
 
   /**
    * Emails a 6-digit reset code to the address the account registered with.
-   * The server answers the same way whether or not the number is registered;
-   * `maskedEmail` is present only when a code was actually sent.
+   * Unregistered numbers fail with PHONE_NOT_REGISTERED.
+   * `maskedEmail` identifies the account email used for the code.
    */
   async forgotPassword(phoneNumber: string) {
     return request<{ message: string; maskedEmail?: string; retryAfterSeconds?: number }>(

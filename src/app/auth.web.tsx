@@ -23,7 +23,7 @@ import {
   Keyboard,
   type ViewStyle,
 } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -80,11 +80,7 @@ function TouristIcon({ color }: { color: string }) {
   );
 }
 
-// Single source of truth for the bottom bookmark ribbon's height: it sets
-// both the ribbon's own box and the padding the form reserves for it.
-// The form does not scroll (except while the keyboard is up), so it has to
-// fit the screen. The header image is the block that can give height back:
-// full size on tall phones, proportionally shorter on small ones.
+// Keep the banner compact on shorter screens; the full form can scroll.
 const HEADER_BANNER_HEIGHT = Math.max(
   118,
   Math.min(195, Math.round(Dimensions.get('window').height * 0.21)),
@@ -130,7 +126,6 @@ export default function AuthScreen() {
   const { t } = useTranslation();
   const router = useRouter();
   const navigation = useNavigation();
-  const insets = useSafeAreaInsets();
   const params = useLocalSearchParams();
   const { currentRole, setCurrentRole, updateProfile, login, refreshTrips } = useApp();
   const queryClient = useQueryClient();
@@ -149,7 +144,11 @@ export default function AuthScreen() {
   // browser render, then apply the requested mode after hydration.
   const [mode, setMode] = useState<'LOGIN' | 'SIGNUP'>('SIGNUP');
   useEffect(() => {
-    if (params.mode === 'LOGIN' || params.mode === 'SIGNUP') setMode(params.mode);
+    // Apply route changes after hydration, including returning from password reset.
+    const requestedMode = params.mode;
+    if (requestedMode !== 'LOGIN' && requestedMode !== 'SIGNUP') return;
+    const timer = setTimeout(() => setMode(requestedMode), 0);
+    return () => clearTimeout(timer);
   }, [params.mode]);
   const [selectedRole, setSelectedRole] = useState<UserRole>(currentRole || 'TOURIST');
 
@@ -437,16 +436,7 @@ export default function AuthScreen() {
         </TouchableOpacity>
       </View>
 
-      {/* Deliberately not a ScrollView: this form sits still on one
-          screen. Android runs adjustResize (see AndroidManifest), so the
-          window itself shrinks when the keyboard opens and the card no
-          longer fits in what is left. Centred, it would overflow equally
-          at the top and the bottom and clip the password field and submit
-          button off the bottom - exactly the controls being reached for.
-          Anchoring to the bottom while the keyboard is up moves the whole
-          overflow to the TOP instead: the banner slides out of frame the
-          way it would if you had scrolled, rather than vanishing in place,
-          and everything from the inputs down stays on screen. */}
+      {/* Keep the entire form and its bottom actions reachable on short screens. */}
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 44 : 0}
@@ -454,6 +444,7 @@ export default function AuthScreen() {
       >
         <ScrollView
           ref={scrollViewRef}
+          style={styles.flexFill}
           scrollEnabled
           bounces={false}
           overScrollMode="never"
@@ -467,12 +458,6 @@ export default function AuthScreen() {
           <View {...({ dataSet: { authCard: "true" } } as object)} style={styles.cardColumn}>
 
             {/* ── HEADER AIRPLANE IMAGE WITH LOWER-LEFT FADE & TEXT ── */}
-            {/* Always full height. An earlier attempt collapsed this to
-                zero while typing to free room for the keyboard; it made
-                the image pop out of existence, and in Sign-Up mode it
-                still was not enough height. The keyboard is handled by
-                anchoring the card to the bottom instead - see
-                `pageContent` in the stylesheet. */}
             <View style={styles.headerBanner}>
               <Image
                 source={require('@/assets/images/auth-header.jpg')}
@@ -925,12 +910,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingTop: 0,
-    paddingBottom: 24,
+    paddingBottom: 48,
   },
   scrollContentKeyboardOpen: {
     paddingBottom: 170,
   },
   cardColumn: {
+    flexShrink: 0,
     width: '100%',
     maxWidth: 440,
     alignSelf: 'center',
@@ -1053,7 +1039,7 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 24,
     paddingHorizontal: 20,
     paddingTop: 18,
-    paddingBottom: 16,
+    paddingBottom: 28,
     borderWidth: 1,
     borderColor: '#E2E8F0',
     borderTopColor: '#F1F5F9',

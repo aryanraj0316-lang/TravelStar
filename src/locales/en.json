@@ -320,6 +320,8 @@
     "codeSentTo": "We sent a 6-digit code to {{email}}. Enter it below with your new password.",
     "codeSentGeneric": "If this number is registered, a 6-digit code has been sent to its email.",
     "phoneLabel": "Mobile number",
+    "phoneNotRegistered": "This phone number is not registered yet. Create a new account.",
+    "createAccount": "Create a new account",
     "sendCode": "Send code",
     "codeLabel": "6-digit code",
     "newPasswordLabel": "New password",

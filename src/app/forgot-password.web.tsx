@@ -18,7 +18,7 @@ import ShieldCheck from 'lucide-react-native/icons/shield-check';
 
 import { GlassCard } from '@/components/ui/GlassCard';
 import { Button, Input } from '@/components/ui';
-import { apiService } from '@/services/api';
+import { apiService, ApiError } from '@/services/api';
 import { logger } from '@/lib/logger';
 import { errorToastMessage, toast } from '@/lib/feedback';
 import { indianMobileError, normalizeIndianMobile } from '@/lib/indian-phone';
@@ -29,9 +29,7 @@ import { useWebLayout } from '@/web/layout';
 // Password reset by a 6-digit code emailed to the address the account
 // registered with. Two steps on one screen: ask for the mobile number (the
 // thing people sign in with), then take the code and a new password. The
-// server answers identically whether or not the number is registered, so
-// this screen moves on to the code step either way and only names the
-// masked address when one was actually used.
+// server reports unregistered numbers before the code step.
 
 const MIN_PASSWORD_LENGTH = 10;
 
@@ -66,6 +64,7 @@ export default function ForgotPasswordScreen() {
   const [loading, setLoading] = useState(false);
   const [maskedEmail, setMaskedEmail] = useState<string | null>(null);
   const [resendIn, setResendIn] = useState(0);
+  const [notRegistered, setNotRegistered] = useState(false);
   const [phoneError, setPhoneError] = useState<string | undefined>();
   const [codeError, setCodeError] = useState<string | undefined>();
   const [passwordError, setPasswordError] = useState<string | undefined>();
@@ -84,6 +83,7 @@ export default function ForgotPasswordScreen() {
       return;
     }
     setPhoneError(undefined);
+    setNotRegistered(false);
     setLoading(true);
     try {
       const res = await apiService.forgotPassword(normalizeIndianMobile(phone) as string);
@@ -91,6 +91,14 @@ export default function ForgotPasswordScreen() {
       setResendIn(res.retryAfterSeconds ?? 60);
       setStep('CODE');
     } catch (e) {
+      if (e instanceof ApiError && e.code === 'PHONE_NOT_REGISTERED') {
+        setStep('PHONE');
+        setMaskedEmail(null);
+        setResendIn(0);
+        setNotRegistered(true);
+        setPhoneError(t('forgotPassword.phoneNotRegistered', 'This phone number is not registered yet. Create a new account.'));
+        return;
+      }
       logger.warn('[ForgotPassword] Request failed:', e);
       toast(errorToastMessage(e, t('forgotPassword.couldNotSendReset', 'Could not send the code. Please try again.')), 'error');
     } finally {
@@ -200,11 +208,20 @@ export default function ForgotPasswordScreen() {
                   value={phone}
                   onChangeText={(v) => {
                     setPhone(v);
+                    setNotRegistered(false);
                     if (phoneError) setPhoneError(undefined);
                   }}
                   error={phoneError}
                   containerStyle={styles.inputWrap}
                 />
+                {notRegistered && (
+                  <Button
+                    label={t('forgotPassword.createAccount', 'Create a new account')}
+                    onPress={() => router.dismissTo({ pathname: '/auth', params: { mode: 'SIGNUP' } })}
+                    fullWidth
+                    style={styles.submitBtn}
+                  />
+                )}
                 <Button
                   label={t('forgotPassword.sendCode', 'Send code')}
                   onPress={requestCode}
