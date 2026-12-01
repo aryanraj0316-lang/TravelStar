@@ -425,7 +425,13 @@ router.post('/forgot-password', async (req, res) => {
       where: { phoneNumber },
       include: { profile: true },
     });
-    if (!user?.email) return genericOk();
+    if (!user) {
+      return res.status(404).json({
+        ok: false,
+        error: { code: 'PHONE_NOT_REGISTERED', message: 'This phone number is not registered yet. Create a new account.' },
+      });
+    }
+    if (!user.email) return genericOk();
 
     // One code at a time, and not re-sent faster than once a minute.
     const latest = await prisma.passwordResetToken.findFirst({

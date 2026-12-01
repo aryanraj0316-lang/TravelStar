@@ -213,10 +213,12 @@ describe('Password reset by emailed 6-digit code', () => {
     expect(await prisma.passwordResetToken.count({ where: { userId } })).toBe(before);
   });
 
-  it('answers an unregistered number the same way, without an address', async () => {
+  it('tells an unregistered number to create an account without issuing a code', async () => {
     const res = await request(app).post('/api/v1/auth/forgot-password').send({ phoneNumber: uniqueTestPhone() });
-    expect(res.status).toBe(200);
-    expect(res.body.data.maskedEmail).toBeUndefined();
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('PHONE_NOT_REGISTERED');
+    expect(res.body.error.message).toBe('This phone number is not registered yet. Create a new account.');
+    expect(res.body.data).toBeUndefined();
   });
 
   it('resets the password with the right code and ends every existing session', async () => {

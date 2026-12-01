@@ -21,7 +21,7 @@ export function AuthModeBookmark({ label, action }: { label: string; action: str
 }
 
 const styles = StyleSheet.create({
-  ribbon: { minHeight: 56, paddingVertical: 10, paddingLeft: 28, paddingRight: 16, justifyContent: 'center', alignItems: 'center' },
-  label: { color: '#BFDBFE', fontSize: 12, textAlign: 'center' },
-  action: { color: '#FFFFFF', fontSize: 13, fontWeight: '800', textAlign: 'center', marginTop: 2 },
+  ribbon: { flexShrink: 0, minHeight: 64, paddingVertical: 10, paddingLeft: 28, paddingRight: 16, justifyContent: 'center', alignItems: 'center' },
+  label: { color: '#BFDBFE', fontSize: 12, lineHeight: 18, textAlign: 'center' },
+  action: { color: '#FFFFFF', fontSize: 13, lineHeight: 20, fontWeight: '800', textAlign: 'center', marginTop: 2 },
 });
