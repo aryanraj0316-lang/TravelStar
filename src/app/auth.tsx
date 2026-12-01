@@ -945,7 +945,7 @@ const styles = StyleSheet.create({
   rulesCheckbox: { width: 20, height: 20, borderWidth: 1.5, borderColor: '#64748B', borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
   rulesCheckboxChecked: { backgroundColor: '#145AC4', borderColor: '#145AC4' },
   rulesAcceptText: { flex: 1, color: '#145AC4', fontSize: 13, fontWeight: '700', lineHeight: 18 },
-  modeSwitchButton: { alignSelf: 'flex-end', width: '100%', maxWidth: 268, marginTop: 16 },
+  modeSwitchButton: { alignSelf: 'center', width: '100%', marginTop: 12 },
 
   headerBanner: {
     width: '100%',
