@@ -5,7 +5,7 @@ export function AuthModeBookmark({ label, action }: { label: string; action: str
   return (
     <View style={styles.footer}>
       <Text style={styles.label}>{label}</Text>
-      <Text style={styles.action}>{action} ?</Text>
+      <Text style={styles.action}>{action}{' \u2192'}</Text>
     </View>
   );
 }
@@ -31,7 +31,8 @@ const styles = StyleSheet.create({
     includeFontPadding: true,
   },
   action: {
-    flexShrink: 0,
+    flexShrink: 1,
+    maxWidth: '100%',
     color: '#0B63E5',
     fontSize: 13,
     fontWeight: '700',
