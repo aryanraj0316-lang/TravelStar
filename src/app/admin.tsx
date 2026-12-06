@@ -5,10 +5,11 @@ import { Briefcase, ChevronRight, Compass, LayoutDashboard, Map, Users, Wallet }
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ScreenEmpty, ScreenError, ScreenLoading } from '@/components/ui/ScreenState';
 import { errorToastMessage, toast, useConfirm } from '@/lib/feedback';
+import { TrendingDestinationsEditor } from '@/components/admin/TrendingDestinationsEditor';
 import { formatINR } from '@/lib/money';
 import { ApiError, apiService, type PaymentAdminFilter, type PaymentAdminRow } from '@/services/api';
 
-const sections = { management: 'Management', users: 'Users', organizers: 'Organizers', trips: 'Trips', guides: 'Guide listings', payments: 'Payments' } as const;
+const sections = { management: 'Management', users: 'Users', organizers: 'Organizers', trips: 'Trips', guides: 'Guide listings', destinations: 'Trending destinations', payments: 'Payments' } as const;
 type Section = keyof typeof sections;
 const filters: Record<PaymentAdminFilter, string> = {
   ALL: 'All', NEW: 'New payments', OPEN_PAYOUTS: 'Payout due', SENT: 'Sent', RECEIVED: 'Receipt confirmed', REFUNDED: 'Refunds', UNCAPTURED: 'Uncaptured',
@@ -515,13 +516,14 @@ function ManagementOverview({ data, navigate, openUser, openTrip, openBooking }:
   );
 }
 
-const sectionIcons = { management: LayoutDashboard, users: Users, organizers: Briefcase, trips: Map, guides: Compass, payments: Wallet };
+const sectionIcons = { management: LayoutDashboard, users: Users, organizers: Briefcase, trips: Map, guides: Compass, destinations: Compass, payments: Wallet };
 const sectionDescriptions: Record<Section, string> = {
   management: 'Recent bookings, accounts, trips and reports across Yatrenzo.',
   users: 'Find a user and open their account history.',
   organizers: 'Review organizer accounts, trip activity and payout settings.',
   trips: 'Browse trips, routes, schedules and booking activity.',
   guides: 'Review guide listings, packages and service areas.',
+  destinations: 'Choose the destinations featured on the Yatrenzo home page.',
   payments: 'Review checkout, bank settlement, refunds and organizer transfers.',
 };
 
@@ -556,10 +558,10 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
   });
   const directory = useInfiniteQuery({
     queryKey: ['payment-admin-directory', section, search],
-    queryFn: ({ pageParam }) => section === 'payments' || section === 'management' ? null : apiService.getAdminDirectory(token, section, search, pageParam),
+    queryFn: ({ pageParam }) => section === 'payments' || section === 'management' || section === 'destinations' ? null : apiService.getAdminDirectory(token, section, search, pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page?.next ?? undefined,
-    enabled: section !== 'payments' && section !== 'management',
+    enabled: section !== 'payments' && section !== 'management' && section !== 'destinations',
   });
   const query = section === 'management' ? management : section === 'payments' ? payments : directory;
   useEffect(() => {
@@ -635,7 +637,8 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
                 </Pressable>
               ))}</View>
             ) : null}
-            {section === 'management' ? null : <>
+            {section === 'destinations' ? <TrendingDestinationsEditor token={token} /> : null}
+            {section === 'management' || section === 'destinations' ? null : <>
             <View style={styles.search}>
               <TextInput style={[styles.input, styles.searchInput]} accessibilityLabel="Search records" placeholder="Search by name, account, or reference" value={draft} maxLength={120} onChangeText={setDraft} onSubmitEditing={() => { setSearch(draft.trim()); setExpanded(null); }} />
               <Button title="Search" onPress={() => { setSearch(draft.trim()); setExpanded(null); }} />

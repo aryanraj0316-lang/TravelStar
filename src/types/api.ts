@@ -193,6 +193,15 @@ export interface Destination {
   image: string;
   rank: number;
   featured: boolean;
+  location?: string | null;
+}
+
+export interface AdminTrendingDestination extends Destination {
+  trending: boolean;
+  trendingOrder: number;
+  description: string;
+  specialties: { icon: string; title: string; desc: string }[];
+  updatedAt: string;
 }
 
 // Matches backend/prisma/schema.prisma's WeatherLocation model exactly —

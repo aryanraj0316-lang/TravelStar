@@ -142,6 +142,7 @@ export interface DestinationDetail {
   id: string;
   name: string;
   tags: string;
+  location?: string | null;
   rating: number;
   image: string;
   description: string;

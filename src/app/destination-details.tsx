@@ -227,7 +227,7 @@ export default function DestinationDetailsScreen() {
               <Text style={styles.ratingBadgeText}>{t('destinationDetails.ratingSuffix', { rating: destination.rating })}</Text>
             </View>
             <Text style={styles.heroTitle}>{destination.name}</Text>
-            <Text style={styles.heroTags}>{destination.tags}</Text>
+            <Text style={styles.heroTags}>{destination.location || destination.tags}</Text>
           </View>
         </View>
 

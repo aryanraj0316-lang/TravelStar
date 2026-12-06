@@ -10,6 +10,8 @@ import { logger } from '../../lib/logger';
 import { displayName } from '../../services/trip-payments';
 import { upiIdSchema } from '../../lib/upi';
 import { parseStoredTravellerDetails } from '../../lib/traveller-details';
+import { remoteMediaUrl } from '../../lib/validators';
+import { invalidateTrendingDestinations } from './destinations';
 
 const router = Router();
 
@@ -298,6 +300,48 @@ router.post('/admin/:orderId/upi-handoff', async (req, res) => {
     amount: amountDue(order).toFixed(2),
     organizer: displayName(order.joinRequest.trip.creator),
   } });
+});
+
+const trendingDestination = z.object({
+  name: z.string().trim().min(1).max(200),
+  location: z.string().trim().max(200),
+  tags: z.string().trim().max(300),
+  rating: z.number().min(0).max(5),
+  image: remoteMediaUrl,
+  trendingOrder: z.number().int().min(0).max(10000),
+  trending: z.boolean(),
+  description: z.string().trim().max(6000),
+  specialties: z.array(z.object({
+    icon: z.string().trim().max(40),
+    title: z.string().trim().min(1).max(120),
+    desc: z.string().trim().max(600),
+  })).max(20),
+});
+
+router.get('/admin/destinations', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the owner can manage trending destinations.');
+  const data = await prisma.destination.findMany({ orderBy: [{ trending: 'desc' }, { trendingOrder: 'asc' }, { name: 'asc' }, { id: 'asc' }] });
+  return res.json({ ok: true, data });
+});
+
+router.post('/admin/destinations', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the owner can manage trending destinations.');
+  const parsed = trendingDestination.safeParse(req.body);
+  if (!parsed.success) return fail(res, 400, 'VALIDATION_FAILED', parsed.error.issues[0]?.message ?? 'Check the destination details.');
+  const created = await prisma.destination.create({ data: parsed.data });
+  await invalidateTrendingDestinations();
+  return res.status(201).json({ ok: true, data: created });
+});
+
+router.put('/admin/destinations/:id', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the owner can manage trending destinations.');
+  const parsed = trendingDestination.extend({ updatedAt: z.iso.datetime() }).safeParse(req.body);
+  if (!parsed.success) return fail(res, 400, 'VALIDATION_FAILED', parsed.error.issues[0]?.message ?? 'Check the destination details.');
+  const { updatedAt, ...data } = parsed.data;
+  const updated = await prisma.destination.updateMany({ where: { id: req.params.id, updatedAt: new Date(updatedAt) }, data });
+  if (!updated.count) return fail(res, 409, 'CONFLICT', 'The destination changed. Reload it before saving.');
+  await invalidateTrendingDestinations();
+  return res.json({ ok: true, data: { saved: true } });
 });
 
 const directoryQuery = z.object({
