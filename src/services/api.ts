@@ -1263,6 +1263,18 @@ export const apiService = {
     return request<Destination[]>('/destinations');
   },
 
+  async getAdminTrendingDestinations(token: string): Promise<import('@/types/api').AdminTrendingDestination[]> {
+    return request('/payouts/admin/destinations', { isolatedToken: token });
+  },
+
+  async saveAdminTrendingDestination(token: string, data: Omit<import('@/types/api').AdminTrendingDestination, 'featured' | 'id' | 'rank' | 'updatedAt'>,
+    current?: Pick<import('@/types/api').AdminTrendingDestination, 'id' | 'updatedAt'>): Promise<unknown> {
+    return request(current ? `/payouts/admin/destinations/${current.id}` : '/payouts/admin/destinations', {
+      isolatedToken: token, method: current ? 'PUT' : 'POST', noRetry: true,
+      body: JSON.stringify(current ? { ...data, updatedAt: current.updatedAt } : data),
+    });
+  },
+
   async getDestination(id: string): Promise<DestinationDetail | null> {
     return request<DestinationDetail>(`/destinations/${id}`);
   },

@@ -1,6 +1,10 @@
 import request from 'supertest';
 import app from '../src/app';
 import prisma from '../src/services/db';
+import { env } from '../src/config/env';
+import { hashPassword } from '../src/services/password';
+import { issuePortalAdminToken } from '../src/services/admin-portal-session';
+import { invalidateTrendingDestinations } from '../src/api/routes/destinations';
 
 /**
  * Integration tests for GET /api/v1/destinations/:id (docs/REMEDIATION.md
@@ -17,6 +21,42 @@ import prisma from '../src/services/db';
  * only passes when the reference seed happens to have been run is testing
  * the seed script, not this route.
  */
+it('publishes only selected destinations and keeps the owner’s edits on the public detail page', async () => {
+  const username = env.ADMIN_PORTAL_USERNAME;
+  const hash = env.ADMIN_PORTAL_PASSWORD_HASH;
+  const ids: string[] = [];
+  try {
+    env.ADMIN_PORTAL_USERNAME = 'destination-test-owner';
+    env.ADMIN_PORTAL_PASSWORD_HASH = await hashPassword('destinations-test-only-password');
+    const headers = { Authorization: `Bearer ${issuePortalAdminToken()}` };
+    const admin = '/api/v1/payouts/admin/destinations';
+    const publicList = '/api/v1/destinations';
+    const draft = { name: 'Destination editor fixture', location: 'Test Valley', image: 'https://example.com/cover.jpg',
+      rating: 4.2, trendingOrder: 2, tags: 'Mountains', description: 'Initial overview', trending: false,
+      specialties: [{ icon: 'map', title: 'Lake walk', desc: 'A walk beside the lake.' }] };
+    expect((await request(app).post(admin).send(draft)).status).toBe(401);
+    const created = await request(app).post(admin).set(headers).send(draft);
+    expect(created.status).toBe(201);
+    const destination = created.body.data;
+    ids.push(destination.id);
+    const listedIds = async () => (await request(app).get(publicList)).body.data.map((item: { id: string }) => item.id);
+    expect(await listedIds()).not.toContain(destination.id);
+    const update = { ...draft, trending: true, location: 'Updated Valley', description: 'Updated overview', updatedAt: destination.updatedAt };
+    expect((await request(app).put(`${admin}/${destination.id}`).set(headers).send(update)).status).toBe(200);
+    expect(await listedIds()).toContain(destination.id);
+    const read = await request(app).get(`${publicList}/${destination.id}`);
+    expect(read.body.data).toMatchObject({ location: update.location, description: update.description, specialties: draft.specialties, rating: 4.2 });
+    expect((await request(app).put(`${admin}/${destination.id}`).set(headers).send(update)).status).toBe(409);
+    expect((await request(app).put(`${admin}/${destination.id}`).set(headers).send({ ...update, updatedAt: read.body.data.updatedAt, trending: false })).status).toBe(200);
+    expect(await listedIds()).not.toContain(destination.id);
+  } finally {
+    env.ADMIN_PORTAL_USERNAME = username;
+    env.ADMIN_PORTAL_PASSWORD_HASH = hash;
+    await prisma.destination.deleteMany({ where: { id: { in: ids } } });
+    await invalidateTrendingDestinations();
+  }
+});
+
 describe('GET /api/v1/destinations/:id', () => {
   const runId = Date.now();
   let destinationId: string;

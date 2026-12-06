@@ -836,42 +836,6 @@ function FeaturedTripsCarouselBase({
  */
 
 
-const DESTINATION_KEYWORDS: Record<string, string> = {
-  kerala: 'SERENE  /  SCENIC  /  UNFORGETTABLE',
-  ladakh: 'MAJESTIC  /  ADVENTURE  /  TIMELESS',
-  andaman: 'PRISTINE  /  TRANQUIL  /  PARADISE',
-  munnar: 'MISTY  /  EMERALD  /  SERENE',
-  varanasi: 'SACRED  /  ANCIENT  /  MYSTICAL',
-  jaipur: 'ROYAL  /  HISTORIC  /  VIBRANT',
-  goa: 'COASTAL  /  LIVELY  /  SUNSHINE',
-  manali: 'ALPINE  /  THRILLING  /  SNOWBOUND',
-  darjeeling: 'PEACEFUL  /  PANORAMIC  /  HERITAGE',
-  udaipur: 'ROMANTIC  /  PALACES  /  LAKESIDE',
-  rishikesh: 'SPIRITUAL  /  RAPIDS  /  PEACEFUL',
-  ooty: 'COLONIAL  /  VALLEYS  /  BLOSSOM',
-  shimla: 'HERITAGE  /  PINEWOODS  /  BREEZY',
-};
-
-function getDestinationKeywords(name: string, tags?: string): string {
-  const key = name.trim().toLowerCase();
-  if (DESTINATION_KEYWORDS[key]) {
-    return DESTINATION_KEYWORDS[key];
-  }
-  if (tags) {
-    const parts = tags.split(/[•·,/]/).map((t) => t.trim().toUpperCase()).filter(Boolean);
-    if (parts.length >= 3) {
-      return parts.slice(0, 3).join('  /  ');
-    }
-    if (parts.length === 2) {
-      return `${parts[0]}  /  ${parts[1]}  /  DISCOVER`;
-    }
-    if (parts.length === 1) {
-      return `${parts[0]}  /  SCENIC  /  EXPLORE`;
-    }
-  }
-  return 'SERENE  /  SCENIC  /  UNFORGETTABLE';
-}
-
 function TrendingDestinationsBase({ isFocused }: { isFocused: boolean }) {
   const { t } = useTranslation();
   const router = useRouter();
@@ -892,13 +856,7 @@ function TrendingDestinationsBase({ isFocused }: { isFocused: boolean }) {
   // opening a card 404'd.
   const rawList = useMemo(() => destinations ?? [], [destinations]);
 
-  const sortedDestinations = useMemo(() => {
-    return [...rawList].sort((a, b) => {
-      if (a.name.toLowerCase() === 'kerala') return -1;
-      if (b.name.toLowerCase() === 'kerala') return 1;
-      return (b.rating ?? 0) - (a.rating ?? 0);
-    });
-  }, [rawList]);
+  const sortedDestinations = rawList;
 
   const destinationCount = sortedDestinations.length;
 
@@ -1035,7 +993,7 @@ function TrendingDestinationsBase({ isFocused }: { isFocused: boolean }) {
                 <View style={styles.trendingLocationRow}>
                   <MapPin size={15} color="#FFFFFF" strokeWidth={2} />
                   <Text style={styles.trendingTagsText} numberOfLines={1}>
-                    {dest.tags}
+                    {dest.location || dest.tags}
                   </Text>
                 </View>
 
@@ -1049,7 +1007,7 @@ function TrendingDestinationsBase({ isFocused }: { isFocused: boolean }) {
 
                 {/* 3 Keywords */}
                 <Text style={styles.trendingKeywordsText} numberOfLines={1}>
-                  {getDestinationKeywords(dest.name, dest.tags)}
+                  {dest.tags}
                 </Text>
               </View>
             </TouchableOpacity>
@@ -1563,14 +1521,7 @@ function WebTrendingDestinationsBase({ width }: { width: number }) {
   const destinationsState = sectionState(destinationsQuery, destinations != null);
   const rawList = useMemo(() => destinations ?? [], [destinations]);
 
-  // Same order as TrendingDestinationsBase.
-  const sortedDestinations = useMemo(() => {
-    return [...rawList].sort((a, b) => {
-      if (a.name.toLowerCase() === 'kerala') return -1;
-      if (b.name.toLowerCase() === 'kerala') return 1;
-      return (b.rating ?? 0) - (a.rating ?? 0);
-    });
-  }, [rawList]);
+  const sortedDestinations = rawList;
 
   if (destinationsState.kind === 'loading') {
     return (
@@ -1639,7 +1590,7 @@ function WebTrendingDestinationsBase({ width }: { width: number }) {
               <View style={styles.trendingLocationRow}>
                 <MapPin size={14} color="#FFFFFF" strokeWidth={2} />
                 <Text style={styles.trendingTagsText} numberOfLines={1}>
-                  {dest.tags}
+                  {dest.location || dest.tags}
                 </Text>
               </View>
               <View style={webStyles.destTitleRow}>
@@ -1653,7 +1604,7 @@ function WebTrendingDestinationsBase({ width }: { width: number }) {
                 <ArrowRight size={isLead ? 28 : 22} color="#FFFFFF" strokeWidth={1.5} />
               </View>
               <Text style={webStyles.destKeywords} numberOfLines={1}>
-                {getDestinationKeywords(dest.name, dest.tags)}
+                {dest.tags}
               </Text>
             </View>
           </TouchableOpacity>

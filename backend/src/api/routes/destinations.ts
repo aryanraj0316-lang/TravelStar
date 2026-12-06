@@ -13,8 +13,10 @@ const router = Router();
 // Postgres for it on every app launch (docs/REMEDIATION.md §10). The TTL is
 // short enough that a POST is visible quickly even without the explicit
 // invalidation below.
-const DESTINATIONS_CACHE_KEY = 'destinations:all';
-const DESTINATIONS_CACHE_TTL_SECONDS = 600;
+const DESTINATIONS_CACHE_KEY = 'destinations:trending:v1';
+const DESTINATIONS_CACHE_TTL_SECONDS = 60;
+
+export const invalidateTrendingDestinations = () => cacheDelete(DESTINATIONS_CACHE_KEY);
 
 // Get all destinations. Reference data is seeded once via
 // `npm run seed:reference` (prisma/seed-reference-data.ts), not implicitly
@@ -22,9 +24,9 @@ const DESTINATIONS_CACHE_TTL_SECONDS = 600;
 router.get('/', async (req, res) => {
   try {
     const destinations = await cached(DESTINATIONS_CACHE_KEY, DESTINATIONS_CACHE_TTL_SECONDS, () =>
-      prisma.destination.findMany({ orderBy: { rank: 'asc' } })
+      prisma.destination.findMany({ where: { trending: true }, orderBy: [{ trendingOrder: 'asc' }, { name: 'asc' }, { id: 'asc' }] })
     );
-    res.setHeader('Cache-Control', 'public, max-age=600'); // reference data (docs §10)
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
     res.status(200).json({ ok: true, data: destinations });
   } catch (err) {
     logger.error('[Destinations] DB error:', err);
@@ -151,7 +153,7 @@ router.post('/', async (req, res) => {
     const destination = await prisma.destination.create({ data: parsed.data });
     // Drop the list cache so the new destination shows up immediately rather
     // than up to a TTL later.
-    await cacheDelete(DESTINATIONS_CACHE_KEY);
+    await invalidateTrendingDestinations();
     res.status(201).json({ ok: true, data: destination });
   } catch (err) {
     logger.warn('[Destinations] Create error:', err);
