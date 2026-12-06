@@ -3,6 +3,7 @@ import { z } from 'zod';
 import prisma from '../../services/db';
 import { requireUserId } from '../../lib/auth-context';
 import { env } from '../../config/env';
+import { portalAdminConfigured } from '../../services/admin-portal-session';
 import { logger } from '../../lib/logger';
 import {
   isRazorpayConfigured,
@@ -185,17 +186,12 @@ router.post('/initiate', async (req: Request, res: Response) => {
     return res.status(409).json({ ok: false, error: { code: 'INVALID_STATUS', message: 'The organizer needs to add a payout UPI ID before this trip can accept payments.' } });
   }
 
-  if (!isRazorpayConfigured() || (env.NODE_ENV === 'production' && (!env.RAZORPAY_WEBHOOK_SECRET || !env.MANUAL_PAYOUT_OWNER_ID))) {
+  if (!isRazorpayConfigured() || (env.NODE_ENV === 'production' && (!env.RAZORPAY_WEBHOOK_SECRET ||
+      !env.RAZORPAY_KEY_ID?.startsWith('rzp_live_') || !portalAdminConfigured()))) {
     return res.status(503).json({
       ok: false,
       error: { code: 'SERVICE_UNAVAILABLE', message: 'Razorpay gateway is not configured' },
     });
-  }
-
-  if (env.NODE_ENV === 'production') {
-    const ownerId = env.MANUAL_PAYOUT_OWNER_ID;
-    const owner = ownerId && await prisma.user.findFirst({ where: { id: ownerId, role: 'ADMIN' }, select: { id: true } });
-    if (!owner) return res.status(503).json({ ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Organizer payouts are unavailable.' } });
   }
 
   try {

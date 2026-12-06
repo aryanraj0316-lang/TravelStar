@@ -321,7 +321,7 @@ function PaymentDetails({ token, row, refresh }: { token: string; row: PaymentAd
 export default function AdminPortal() {
   const [ready, setReady] = useState(false);
   const [token, setToken] = useState<string | null>(null);
-  const [phone, setPhone] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -329,11 +329,11 @@ export default function AdminPortal() {
   useEffect(() => setReady(true), []);
 
   const signIn = async () => {
-    if (busy || !phone.trim() || !password) return;
+    if (busy || !username.trim() || !password) return;
     setBusy(true);
     setError('');
     try {
-      const session = await apiService.loginAdminPortal(phone.trim(), password);
+      const session = await apiService.loginAdminPortal(username.trim(), password);
       if (!session?.token) throw new Error('Admin sign-in did not complete.');
       setToken(session.token);
     } catch (err) {
@@ -358,11 +358,11 @@ export default function AdminPortal() {
         <View style={styles.loginCard}>
           <Text style={styles.heading}>Yatrenzo</Text>
           <Text style={styles.title}>Admin portal</Text>
-          <Text style={styles.body}>Sign in with your owner account to manage Yatrenzo.</Text>
-          <TextInput style={styles.input} accessibilityLabel="Admin mobile number" placeholder="Mobile number" autoComplete="tel" keyboardType="phone-pad" editable={ready} value={phone} onChangeText={setPhone} />
+          <Text style={styles.body}>Sign in with your dedicated admin credentials.</Text>
+          <TextInput style={styles.input} accessibilityLabel="Admin username" placeholder="Admin username" autoComplete="username" autoCapitalize="none" editable={ready} value={username} onChangeText={setUsername} />
           <TextInput style={styles.input} accessibilityLabel="Admin password" placeholder="Password" autoComplete="current-password" secureTextEntry editable={ready} value={password} onChangeText={setPassword} onSubmitEditing={() => void signIn()} />
           {error ? <Text accessibilityRole="alert" style={styles.loginError}>{error}</Text> : null}
-          <Button title={busy ? 'Signing in…' : 'Sign in to admin'} disabled={busy || !phone.trim() || !password} onPress={() => void signIn()} />
+          <Button title={busy ? 'Signing in…' : 'Sign in to admin'} disabled={busy || !username.trim() || !password} onPress={() => void signIn()} />
         </View>
       </ScrollView>
     </SafeAreaView>

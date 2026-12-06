@@ -1353,10 +1353,10 @@ export const apiService = {
   },
 
   // ── Organizer payouts ────────────────────────────────────────────────
-  async loginAdminPortal(phoneNumber: string, password: string): Promise<{ token: string }> {
-    return request('/auth/login', {
+  async loginAdminPortal(username: string, password: string): Promise<{ token: string }> {
+    return request('/auth/admin-portal/login', {
       method: 'POST', isolatedToken: null, noRetry: true,
-      body: JSON.stringify({ phoneNumber, password, portal: 'admin' }),
+      body: JSON.stringify({ username, password }),
     });
   },
 

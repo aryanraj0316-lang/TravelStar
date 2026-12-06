@@ -1330,6 +1330,13 @@ model AdminLog {
   createdAt DateTime @default(now())
 }
 
+model PortalAdminLog {
+  id        String   @id @default(uuid())
+  adminId   String
+  action    String
+  createdAt DateTime @default(now())
+}
+
 model MapPin {
   id        String     @id @default(uuid())
   type      MapPinType

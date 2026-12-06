@@ -2,12 +2,14 @@ import prisma from '../services/db';
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env';
+import { portalOwnerId, verifyPortalAdminToken } from '../services/admin-portal-session';
 
 export interface AuthenticatedRequest extends Request {
   user?: {
     id: string;
     role: string;
     email?: string;
+    portalAdmin?: true;
   };
 }
 
@@ -17,6 +19,7 @@ export interface AuthenticatedRequest extends Request {
 // public read) or nowhere (if it must be authenticated).
 const PUBLIC_PATHS = new Set([
   '/auth/login',
+  '/auth/admin-portal/login',
   '/auth/register',
   '/auth/forgot-password',
   '/auth/reset-password',
@@ -126,6 +129,13 @@ export const authenticateJWT = (
     }
     res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized: Missing token' } });
     return;
+  }
+
+  const portalRoute = /^\/payouts\/admin(?:\/|$)/.test(req.path) ||
+    (req.method === 'POST' && /^\/payouts\/manual\/[^/]+$/.test(req.path));
+  if (portalRoute && verifyPortalAdminToken(token)) {
+    req.user = { id: portalOwnerId, role: 'ADMIN', portalAdmin: true };
+    return next();
   }
 
   jwt.verify(token, env.JWT_SECRET, (err, decoded: jwt.JwtPayload | string | undefined) => {

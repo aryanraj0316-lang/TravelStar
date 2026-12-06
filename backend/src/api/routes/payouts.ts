@@ -31,6 +31,8 @@ function amountDue(order: Pick<TripPaymentOrder, 'organizerAmount' | 'refundedAm
 }
 
 async function canManagePayouts(req: import('express').Request) {
+  if (req.user?.portalAdmin) return true;
+  if (env.NODE_ENV === 'production') return false;
   const id = requireUserId(req);
   if (!isAdmin(req) || id !== env.MANUAL_PAYOUT_OWNER_ID) return false;
   const user = await prisma.user.findUnique({ where: { id }, select: { role: true } });
@@ -446,7 +448,9 @@ router.get('/admin/users/:userId', async (req, res) => {
     const [tripBookings, guideBookings] = await Promise.all([
       prisma.joinRequest.count({ where: { userId, status: { in: [...managedBookingStatuses] } } }),
       prisma.booking.count({ where: { type: 'GUIDE', OR: [{ userId }, { guide: { userId } }] } }),
-      prisma.adminLog.create({ data: { adminId: requireUserId(req), action: 'USER_RECORD_VIEW:' + userId } }),
+      req.user?.portalAdmin
+        ? prisma.portalAdminLog.create({ data: { adminId: requireUserId(req), action: 'USER_RECORD_VIEW:' + userId } })
+        : prisma.adminLog.create({ data: { adminId: requireUserId(req), action: 'USER_RECORD_VIEW:' + userId } }),
     ]);
     return res.json({ ok: true, data: { title: displayName(user), fields: {
       ...user, _count: { ...user._count, tripBookings, guideBookings },

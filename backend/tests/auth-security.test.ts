@@ -5,6 +5,8 @@ import prisma from '../src/services/db';
 import { uniqueTestPhone } from './test-phone';
 import crypto from 'node:crypto';
 import { hashResetToken } from '../src/services/session';
+import { env } from '../src/config/env';
+import { hashPassword } from '../src/services/password';
 
 /**
  * Integration tests for the Phase 2 security fixes in
@@ -30,6 +32,28 @@ function uniqueEmail(label: string): string {
 afterAll(async () => {
   await prisma.user.deleteMany({ where: { email: { in: createdEmails } } });
   await prisma.$disconnect();
+});
+
+it('uses a separate owner credential and limits its session to the admin portal', async () => {
+  const username = env.ADMIN_PORTAL_USERNAME;
+  const passwordHash = env.ADMIN_PORTAL_PASSWORD_HASH;
+  const password = 'admin-test-only-passphrase';
+  try {
+    env.ADMIN_PORTAL_USERNAME = 'test-portal-owner';
+    env.ADMIN_PORTAL_PASSWORD_HASH = await hashPassword(password);
+    const endpoint = '/api/v1/auth/admin-portal/login';
+    expect((await request(app).post(endpoint).send({ username: env.ADMIN_PORTAL_USERNAME, password: 'wrong' })).status).toBe(401);
+    const session = await request(app).post(endpoint).send({ username: env.ADMIN_PORTAL_USERNAME, password });
+    expect(session.status).toBe(200);
+    const token = `Bearer ${session.body.data.token}`;
+    expect((await request(app).get('/api/v1/payouts/admin/management').set('Authorization', token)).status).toBe(200);
+    expect((await request(app).get('/api/v1/payouts/upi-settings').set('Authorization', token)).status).toBe(401);
+    env.ADMIN_PORTAL_PASSWORD_HASH = await hashPassword('rotated-admin-test-password');
+    expect((await request(app).get('/api/v1/payouts/admin/management').set('Authorization', token)).status).toBe(401);
+  } finally {
+    env.ADMIN_PORTAL_USERNAME = username;
+    env.ADMIN_PORTAL_PASSWORD_HASH = passwordHash;
+  }
 });
 
 describe('POST /api/v1/auth/register', () => {

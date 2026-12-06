@@ -4,6 +4,7 @@ import type { Prisma } from '@prisma/client';
 import prisma from './db';
 import { formatTravellerDetails, parseStoredTravellerDetails } from '../lib/traveller-details';
 import { env } from '../config/env';
+import { portalAdminConfigured } from './admin-portal-session';
 import { logger } from '../lib/logger';
 import { holdSeatsForRequest } from './trip-membership';
 import { NO_REVERSAL, restorePayoutAfterFailedRefund, reverseForRefund, type Reversal } from './organizer-payouts';
@@ -550,7 +551,7 @@ export async function payFromWallet(
   }
   if (jr.status !== 'PAYMENT_PENDING') return { ok: false, reason: 'NOT_PAYABLE' };
 
-  if (env.NODE_ENV === 'production' && (!jr.trip.payoutUpiId || !env.MANUAL_PAYOUT_OWNER_ID)) return { ok: false, reason: 'NOT_PAYABLE' };
+  if (env.NODE_ENV === 'production' && (!jr.trip.payoutUpiId || !portalAdminConfigured())) return { ok: false, reason: 'NOT_PAYABLE' };
   const amount = amountForRequest(jr, jr.trip.budget);
   const split = computeFeeSplit(amount);
   const orderData = {
