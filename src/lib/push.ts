@@ -201,7 +201,9 @@ export function routeForNotificationData(data: Record<string, unknown> | undefin
  * anything is read.
  */
 export async function syncBadgeCount(): Promise<void> {
-  if (!Notifications) return;
+  // The web badging fallback overrides document.title and crashes when Expo
+  // Router briefly renders an empty title during browser history navigation.
+  if (Platform.OS === 'web' || !Notifications) return;
   let unread: { count: number; ids?: string[]; titles?: string[] };
   try {
     unread = await apiService.getUnreadNotificationCount();

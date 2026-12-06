@@ -346,6 +346,67 @@ export type ManualPayoutAction =
   | { action: 'claim' | 'release' | 'received' }
   | { action: 'sent'; reference: string };
 
+
+export type PaymentAdminFilter = 'ALL' | 'NEW' | 'OPEN_PAYOUTS' | 'SENT' | 'RECEIVED' | 'REFUNDED' | 'UNCAPTURED';
+
+type PaymentAdminPerson = { id: string; name: string; email: string | null; phone: string | null };
+
+export interface PaymentAdminRow {
+  id: string;
+  bookingId: string;
+  current: boolean;
+  tripId: string;
+  tripName: string;
+  tripStartsAt: string;
+  traveller: PaymentAdminPerson;
+  organizer: PaymentAdminPerson;
+  bookingStatus: string;
+  partySize: number;
+  fromCity: string | null;
+  toCity: string | null;
+  joiningDate: string | null;
+  passengers: {
+    name: string; age: number; gender: string; phone: string | null;
+    idType: string; idLastFour: string; emergencyName: string | null; emergencyPhone: string | null;
+  }[];
+  amount: string;
+  platformFee: string | null;
+  organizerShare: string | null;
+  walletDebit: string | null;
+  gatewayDebit: string | null;
+  paymentStatus: string;
+  gateway: string;
+  paymentMode: string | null;
+  token: string | null;
+  allocationVerifiedAt: string | null;
+  orderId: string | null;
+  paymentId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  capturedAt: string | null;
+  unread: boolean;
+  refund: { amount: string | null; reference: string | null; status: string | null; date: string | null };
+  settlement: {
+    amount: string | null; reference: string | null; date: string | null;
+    recordedAt: string | null; recordedBy: string | null; canRecord: boolean;
+  };
+  payout: {
+    upiId: string | null; amount: string | null; due: string; reference: string | null;
+    claimedBy: string | null; sentAt: string | null; receivedAt: string | null;
+    routeStatus: string | null; routeTransfer: string | null; holdUntil: string | null;
+    reversed: string | null; error: string | null;
+  };
+}
+
+export interface PaymentAdminPage {
+  totals: {
+    capturedLive: string; confirmedBankCredits: string; platformFees: string;
+    processedRefunds: string; recordedPayouts: string; pendingCount: number; sentCount: number;
+  };
+  next: string | null;
+  items: PaymentAdminRow[];
+}
+
 export interface CreateTripInput {
   name: string;
   description?: string;
@@ -442,6 +503,8 @@ interface ApiEnvelope {
 }
 
 interface RequestOptions extends RequestInit {
+  /** Admin sessions use an explicit bearer and never refresh the traveller session. */
+  isolatedToken?: string | null;
   /** Override the default 10s timeout for a slow endpoint (e.g. an upload). */
   timeoutMs?: number;
   /** Skip the automatic retry-on-5xx/network-error for non-idempotent calls
@@ -484,11 +547,11 @@ async function requestEnvelope<T>(
   const url = `${getApiBaseUrl()}${endpoint}`;
   const method = (options?.method ?? 'GET').toUpperCase();
   const requestId = generateRequestId();
-  const { timeoutMs, noRetry, ...fetchInit } = options ?? {};
+  const { timeoutMs, noRetry, isolatedToken, ...fetchInit } = options ?? {};
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs ?? DEFAULT_TIMEOUT_MS);
 
-  const token = await secureStorage.getItem(ACCESS_TOKEN_KEY).catch(() => null);
+  const token = isolatedToken === undefined ? await secureStorage.getItem(ACCESS_TOKEN_KEY).catch(() => null) : isolatedToken;
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -526,7 +589,7 @@ async function requestEnvelope<T>(
       clearTimeout(timeout);
     }
 
-    if (res.status === 401 && !isAuthRetry) {
+    if (res.status === 401 && !isAuthRetry && isolatedToken === undefined) {
       const refreshToken = await secureStorage.getItem(REFRESH_TOKEN_KEY).catch(() => null);
 
       // A 401 with no access token and no refresh token means there was
@@ -584,7 +647,7 @@ async function requestEnvelope<T>(
       // safe everywhere it can occur. Without this, the client stays
       // "logged in" against nothing and every write fails with an opaque
       // ApiError instead of the same clean re-auth prompt a 401 gets below.
-      if (code === 'USER_NOT_FOUND') {
+      if (code === 'USER_NOT_FOUND' && isolatedToken === undefined) {
         await clearTokens();
         eventBus.emit('sessionExpired', undefined);
         throw new ApiError(code, 'Your account is no longer available. Please sign in again.', res.status, json?.error?.details, requestId);
@@ -1290,6 +1353,68 @@ export const apiService = {
   },
 
   // ── Organizer payouts ────────────────────────────────────────────────
+  async loginAdminPortal(phoneNumber: string, password: string): Promise<{ token: string }> {
+    return request('/auth/login', {
+      method: 'POST', isolatedToken: null, noRetry: true,
+      body: JSON.stringify({ phoneNumber, password, portal: 'admin' }),
+    });
+  },
+
+  async getAdminManagement(token: string): Promise<{
+    users: number; organizers: number; trips: number; activeTrips: number; guides: number;
+    tripRequests: number; bookings: number; guideBookings: number; openReports: number;
+    recentUsers: { id: string; name: string; role: string; createdAt: string }[];
+    recentTrips: { id: string; name: string; status: string; cities: string[]; startDate: string; availableSeats: number; totalSeats: number }[];
+    recentBookings: { id: string; status: string; partySize: number; updatedAt: string; userId: string; travellerName: string; tripName: string }[];
+    recentReports: { id: string; kind: string; reason: string; subjectUserId: string | null; reporterId: string | null; createdAt: string }[];
+  }> {
+    return request('/payouts/admin/management', { isolatedToken: token });
+  },
+
+  async getAdminUserOverview(token: string, id: string): Promise<{ title: string; fields: Record<string, unknown> }> {
+    return request(`/payouts/admin/users/${id}`, { isolatedToken: token });
+  },
+
+  async getAdminUserRecords(token: string, id: string, section: string, after?: string): Promise<{
+    next: string | null;
+    items: ({ id: string } & Record<string, unknown>)[];
+  }> {
+    const params = new URLSearchParams({ section });
+    if (after) params.set('after', after);
+    return request(`/payouts/admin/users/${id}?${params}`, { isolatedToken: token });
+  },
+
+  async getAdminDirectory(token: string, section: 'users' | 'organizers' | 'trips' | 'guides', search: string, after?: string): Promise<{
+    next: string | null;
+    items: { id: string; title: string; fields: Record<string, unknown> }[];
+  } | null> {
+    const params = new URLSearchParams({ section, search });
+    if (after) params.set('after', after);
+    return request(`/payouts/admin/directory?${params}`, { isolatedToken: token });
+  },
+
+  async getUnreadAdminPayments(token: string): Promise<{ count: number } | null> {
+    return request('/payouts/admin/unread-payments', { isolatedToken: token });
+  },
+
+  async markAdminPaymentsSeen(token: string, ids: string[]): Promise<unknown> {
+    return request('/payouts/admin/unread-payments/seen', { isolatedToken: token, method: 'POST', body: JSON.stringify({ ids }) });
+  },
+
+  async preparePayoutHandoff(token: string, id: string): Promise<{ upiId: string; amount: string; organizer: string } | null> {
+    return request(`/payouts/admin/${id}/upi-handoff`, { isolatedToken: token, method: 'POST' });
+  },
+
+  async getPaymentAdminPage(token: string, filter: PaymentAdminFilter, search: string, after?: string): Promise<PaymentAdminPage | null> {
+    const params = new URLSearchParams({ filter, search });
+    if (after) params.set('after', after);
+    return request(`/payouts/admin?${params}`, { isolatedToken: token });
+  },
+
+  async recordPaymentSettlement(token: string, id: string, data: { amount: string; reference: string; date: string }): Promise<unknown> {
+    return request(`/payouts/admin/${id}/settlement`, { isolatedToken: token, method: 'PUT', body: JSON.stringify(data) });
+  },
+
   async getManualPayouts(): Promise<{
     canManage: boolean;
     items: ManualPayout[];
@@ -1305,8 +1430,8 @@ export const apiService = {
     return request('/payouts/upi-settings', { method: 'PUT', body: JSON.stringify({ upiId }) });
   },
 
-  async updateManualPayout(orderId: string, action: ManualPayoutAction): Promise<unknown> {
-    return request(`/payouts/manual/${orderId}`, { method: 'POST', body: JSON.stringify(action) });
+  async updateManualPayout(orderId: string, action: ManualPayoutAction, token?: string): Promise<unknown> {
+    return request(`/payouts/manual/${orderId}`, { ...(token ? { isolatedToken: token } : {}), method: 'POST', body: JSON.stringify(action) });
   },
 
   async getPayoutAccount(): Promise<{ account: PayoutAccount | null; payoutsAvailable: boolean } | null> {

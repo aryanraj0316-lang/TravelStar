@@ -7,6 +7,7 @@ import { requireUserId } from '../../lib/auth-context';
 import { unreadCountFor, unreadSummaryFor } from '../../lib/push';
 import { HIDDEN_FROM_LIST, broadcastIsUnread } from '../../lib/notification-visibility';
 import { pruneReadChatNotifications, pruneReadEnquiryNotifications } from '../../services/enquiry-notification-hygiene';
+import { formatTravellerDetails, parseStoredTravellerDetails } from '../../lib/traveller-details';
 
 const router = Router();
 
@@ -107,10 +108,27 @@ router.get('/', async (req, res) => {
     const hasMore = merged.length > limit;
     const list = merged.slice(0, limit);
     const last = list[list.length - 1];
+    const bookingAlerts = list.filter((notice) => notice.userId === tokenUserId &&
+      notice.category === 'PAYMENT_SUCCESS' && notice.title.startsWith('Trip booked') && notice.joinRequestId);
+    const bookingIds = bookingAlerts.flatMap((notice) => notice.joinRequestId ? [notice.joinRequestId] : []);
+    const bookings = bookingIds.length ? await prisma.joinRequest.findMany({
+      where: { id: { in: bookingIds }, trip: { creatorId: tokenUserId } },
+      select: { id: true, userId: true, travellerDetails: true, paymentOrder: { select: { verificationToken: true } } },
+    }) : [];
+    const bookingById = new Map(bookings.map((booking) => [booking.id, booking]));
+    const alertIds = new Set(bookingAlerts.map((notice) => notice.id));
 
     res.status(200).json({
       ok: true,
-      data: list,
+      data: list.map((notice) => {
+        if (!alertIds.has(notice.id) || !notice.joinRequestId) return notice;
+        const booking = bookingById.get(notice.joinRequestId);
+        if (!booking || booking.userId !== notice.subjectUserId) return notice;
+        const details = parseStoredTravellerDetails(booking.travellerDetails);
+        if (!details) return notice;
+        const token = booking.paymentOrder?.verificationToken;
+        return { ...notice, content: [notice.content, token ? `Booking token: ${token}` : '', formatTravellerDetails(details)].filter(Boolean).join('\n\n') };
+      }),
       meta: { cursor: hasMore && last ? last.createdAt.toISOString() : null },
     });
   } catch (err) {

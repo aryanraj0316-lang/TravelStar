@@ -1619,6 +1619,14 @@ model TripPaymentOrder {
   gateway               String // 'RAZORPAY' | 'WALLET' | 'SPLIT'
   razorpayOrderId       String?                @unique
   razorpayPaymentId     String?
+  paymentMode           String?
+  capturedAt            DateTime?
+  ownerSeenAt           DateTime?
+  settlementReference   String?
+  settlementAmount      Decimal?               @db.Decimal(12, 2)
+  settledAt             DateTime?
+  settlementRecordedAt DateTime?
+  settlementRecordedBy String?
   status                TripPaymentOrderStatus @default(CREATED)
   // Client-generated UUIDv4 idempotency key (CONVENTIONS.md §5).
   // The initiate endpoint returns the existing row unchanged on a retry.

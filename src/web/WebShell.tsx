@@ -346,6 +346,16 @@ export function WebShell({ children }: { children: React.ReactNode }) {
     document.documentElement.classList.add('ts-hydrated');
   }, []);
 
+  if (pathname === '/admin' || pathname === '/payment-admin') {
+    return (
+      <div className="ts-shell is-chromeless">
+        <main className="ts-main">
+          <div className="ts-stage is-full">{children}</div>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <>
       {(pullRefresh.distance > 10 || pullRefresh.refreshing) && (

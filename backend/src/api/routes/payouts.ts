@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { userRecordSources } from '../../services/admin-user-records';
 import { z } from 'zod';
 import { Decimal } from '@prisma/client/runtime/library';
 import prisma from '../../services/db';
@@ -8,6 +9,7 @@ import { isAdmin, requireUserId } from '../../lib/auth-context';
 import { logger } from '../../lib/logger';
 import { displayName } from '../../services/trip-payments';
 import { upiIdSchema } from '../../lib/upi';
+import { parseStoredTravellerDetails } from '../../lib/traveller-details';
 
 const router = Router();
 
@@ -38,6 +40,11 @@ async function canManagePayouts(req: import('express').Request) {
 function fail(res: import('express').Response, status: number, code: string, message: string) {
   return res.status(status).json({ ok: false, error: { code, message } });
 }
+
+router.use('/admin', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
 
 // Retire bank onboarding for older installed clients.
 router.get('/account', (_req, res) => res.json({ ok: true, data: { account: null, payoutsAvailable: false } }));
@@ -107,6 +114,401 @@ router.put('/upi-settings', async (req, res) => {
     }),
   ]);
   return res.json({ ok: true, data: { upiId: parsed.data } });
+});
+
+
+const ledgerQuery = z.object({
+  search: z.string().trim().max(120).default(''),
+  filter: z.enum(['ALL', 'NEW', 'OPEN_PAYOUTS', 'SENT', 'RECEIVED', 'REFUNDED', 'UNCAPTURED']).default('ALL'),
+  after: z.uuid().optional(),
+});
+
+const capturedStatuses = ['CAPTURED', 'PARTIALLY_REFUNDED', 'REFUNDED'] as const;
+const unseenPayments: Prisma.TripPaymentOrderWhereInput = {
+  status: { in: [...capturedStatuses] },
+  ownerSeenAt: null,
+};
+
+router.get('/admin/unread-payments', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can view new payments.');
+  const count = await prisma.tripPaymentOrder.count({ where: unseenPayments });
+  return res.json({ ok: true, data: { count } });
+});
+
+router.post('/admin/unread-payments/seen', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can mark payments as seen.');
+  const parsed = z.object({ ids: z.array(z.uuid()).min(1).max(25) }).safeParse(req.body);
+  if (!parsed.success) return fail(res, 400, 'VALIDATION_FAILED', 'Select up to 25 payments.');
+  await prisma.tripPaymentOrder.updateMany({
+    where: { ...unseenPayments, id: { in: parsed.data.ids } },
+    data: { ownerSeenAt: new Date() },
+  });
+  return res.json({ ok: true, data: { saved: true } });
+});
+
+router.get('/admin', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can open the payment admin panel.');
+  const parsed = ledgerQuery.safeParse(req.query);
+  if (!parsed.success) return fail(res, 400, 'VALIDATION_FAILED', 'Check the payment filters.');
+  const { search, filter, after } = parsed.data;
+  const contains = { contains: search, mode: 'insensitive' as const };
+  const filters: Record<typeof filter, Prisma.TripPaymentOrderWhereInput> = {
+    ALL: {},
+    NEW: unseenPayments,
+    OPEN_PAYOUTS: { ...payable, payoutSentAt: null, razorpayTransferId: null, payoutStatus: null },
+    SENT: { payoutSentAt: { not: null }, payoutReceivedAt: null },
+    RECEIVED: { payoutReceivedAt: { not: null } },
+    REFUNDED: { status: { in: ['REFUNDED', 'PARTIALLY_REFUNDED'] } },
+    UNCAPTURED: { status: { notIn: [...capturedStatuses] } },
+  };
+  const where: Prisma.TripPaymentOrderWhereInput = {
+    AND: [
+      filters[filter],
+      ...(search ? [{
+        OR: [
+          { razorpayOrderId: contains }, { razorpayPaymentId: contains }, { payoutReference: contains },
+          { verificationToken: contains }, { settlementReference: contains }, { payoutUpiId: contains },
+          { user: { email: contains } }, { user: { phoneNumber: contains } },
+          { user: { profile: { firstName: contains } } }, { user: { profile: { lastName: contains } } },
+          { joinRequest: { trip: { name: contains } } },
+          { joinRequest: { trip: { creator: { email: contains } } } },
+        ],
+      }] : []),
+    ],
+  };
+  const limit = 25;
+  const live: Prisma.TripPaymentOrderWhereInput = {
+    gateway: 'RAZORPAY', paymentMode: 'LIVE', status: { in: [...capturedStatuses] },
+  };
+  const [orders, totals, refunds, payouts, pendingCount, sentCount] = await Promise.all([
+    prisma.tripPaymentOrder.findMany({
+      where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+      ...(after ? { cursor: { id: after }, skip: 1 } : {}),
+      include: {
+        user: { select: { id: true, email: true, phoneNumber: true, profile: true } },
+        currentOf: { select: { id: true } },
+        joinRequest: {
+          select: {
+            status: true, partySize: true, fromCity: true, toCity: true, joiningDate: true, travellerDetails: true,
+            trip: { select: { id: true, name: true, startDate: true, creator: {
+              select: { id: true, email: true, phoneNumber: true, profile: true },
+            } } },
+          },
+        },
+      },
+    }),
+    prisma.tripPaymentOrder.aggregate({
+      where: live,
+      _sum: { amount: true, settlementAmount: true, platformFee: true },
+    }),
+    prisma.tripPaymentOrder.aggregate({
+      where: { ...live, refundStatus: 'PROCESSED' },
+      _sum: { refundedAmount: true },
+    }),
+    prisma.tripPaymentOrder.aggregate({
+      where: { ...live, payoutSentAt: { not: null } },
+      _sum: { payoutAmount: true },
+    }),
+    prisma.tripPaymentOrder.count({ where: filters.OPEN_PAYOUTS }),
+    prisma.tripPaymentOrder.count({ where: filters.SENT }),
+  ]);
+  const money = (value: Decimal | null) => value?.toFixed(2) ?? null;
+  const page = orders.slice(0, limit);
+  return res.json({ ok: true, data: {
+    totals: {
+      capturedLive: money(totals._sum.amount) ?? '0.00',
+      confirmedBankCredits: money(totals._sum.settlementAmount) ?? '0.00',
+      platformFees: money(totals._sum.platformFee) ?? '0.00',
+      processedRefunds: money(refunds._sum.refundedAmount) ?? '0.00',
+      recordedPayouts: money(payouts._sum.payoutAmount) ?? '0.00',
+      pendingCount,
+      sentCount,
+    },
+    next: orders.length > limit ? (page.at(-1)?.id ?? null) : null,
+    items: page.map((o) => {
+      const trip = o.joinRequest.trip;
+      return {
+        id: o.id, bookingId: o.joinRequestId, current: Boolean(o.currentOf),
+        tripId: trip.id, tripName: trip.name, tripStartsAt: trip.startDate,
+        traveller: { id: o.user.id, name: displayName(o.user), email: o.user.email, phone: o.user.phoneNumber },
+        organizer: { id: trip.creator.id, name: displayName(trip.creator), email: trip.creator.email, phone: trip.creator.phoneNumber },
+        bookingStatus: o.joinRequest.status, partySize: o.joinRequest.partySize,
+        fromCity: o.joinRequest.fromCity, toCity: o.joinRequest.toCity, joiningDate: o.joinRequest.joiningDate,
+        passengers: (parseStoredTravellerDetails(o.joinRequest.travellerDetails) ?? []).map((person) => ({
+          name: person.fullName, age: person.age, gender: person.gender, phone: person.phone ?? null,
+          idType: person.idType, idLastFour: person.idNumber.slice(-4),
+          emergencyName: person.emergencyContactName ?? null, emergencyPhone: person.emergencyContactPhone ?? null,
+        })),
+        amount: o.amount.toFixed(2), platformFee: money(o.platformFee), organizerShare: money(o.organizerAmount),
+        walletDebit: money(o.walletDebit), gatewayDebit: money(o.gatewayDebit),
+        paymentStatus: o.status, gateway: o.gateway, paymentMode: o.paymentMode,
+        token: o.verificationToken, allocationVerifiedAt: o.verifiedAt,
+        orderId: o.razorpayOrderId, paymentId: o.razorpayPaymentId,
+        createdAt: o.createdAt, updatedAt: o.updatedAt, capturedAt: o.capturedAt,
+        unread: !o.ownerSeenAt && capturedStatuses.some((status) => status === o.status),
+        refund: { amount: money(o.refundedAmount), reference: o.razorpayRefundId, status: o.refundStatus, date: o.refundedAt },
+        settlement: {
+          amount: money(o.settlementAmount), reference: o.settlementReference,
+          date: o.settledAt, recordedAt: o.settlementRecordedAt, recordedBy: o.settlementRecordedBy,
+          canRecord: o.gateway === 'RAZORPAY' && Boolean(o.razorpayPaymentId) &&
+            (o.paymentMode === 'LIVE' || (o.paymentMode === null && env.RAZORPAY_KEY_ID?.startsWith('rzp_live_'))) &&
+            capturedStatuses.some((status) => status === o.status) && !o.settlementRecordedAt,
+        },
+        payout: {
+          upiId: o.payoutUpiId, amount: money(o.payoutAmount), due: amountDue(o).toFixed(2),
+          reference: o.payoutReference, claimedBy: o.payoutClaimedBy,
+          sentAt: o.payoutSentAt, receivedAt: o.payoutReceivedAt,
+          routeStatus: o.payoutStatus, routeTransfer: o.razorpayTransferId,
+          holdUntil: o.payoutHoldUntil, reversed: money(o.payoutReversedAmount), error: o.payoutError,
+        },
+      };
+    }),
+  } });
+});
+
+
+router.post('/admin/:orderId/upi-handoff', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can prepare a payout.');
+  const ownerId = requireUserId(req);
+  const where = {
+    ...payable,
+    id: req.params.orderId,
+    gateway: 'RAZORPAY',
+    paymentMode: 'LIVE',
+    razorpayPaymentId: { not: null },
+    razorpayTransferId: null,
+    payoutStatus: null,
+    payoutSentAt: null,
+  } satisfies Prisma.TripPaymentOrderWhereInput;
+  const order = await prisma.$transaction(async (tx) => {
+    await tx.tripPaymentOrder.updateMany({ where: { ...where, payoutClaimedBy: null }, data: { payoutClaimedBy: ownerId } });
+    return tx.tripPaymentOrder.findFirst({
+      where: { ...where, payoutClaimedBy: ownerId },
+      include: { joinRequest: { include: { trip: { include: { creator: { include: { profile: true } } } } } } },
+    });
+  });
+  const upi = upiIdSchema.safeParse(order?.payoutUpiId);
+  if (!order || !upi.success) return fail(res, 409, 'INVALID_STATUS', 'This payout is no longer eligible for a PhonePe handoff.');
+  return res.json({ ok: true, data: {
+    upiId: upi.data,
+    amount: amountDue(order).toFixed(2),
+    organizer: displayName(order.joinRequest.trip.creator),
+  } });
+});
+
+const directoryQuery = z.object({
+  section: z.enum(['users', 'organizers', 'trips', 'guides']),
+  search: z.string().trim().max(120).default(''),
+  after: z.uuid().optional(),
+});
+
+router.get('/admin/directory', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can view the admin directory.');
+  const parsed = directoryQuery.safeParse(req.query);
+  if (!parsed.success) return fail(res, 400, 'VALIDATION_FAILED', 'Check the directory filters.');
+  const { section, search, after } = parsed.data;
+  const match = { contains: search, mode: 'insensitive' as const };
+  const userSearch = search ? { OR: [
+    { id: search }, { email: match }, { phoneNumber: match },
+    { profile: { firstName: match } }, { profile: { lastName: match } },
+  ] } : {};
+  const page = { orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
+    take: 26, ...(after ? { cursor: { id: after }, skip: 1 } : {}) };
+  const person = { id: true, email: true, phoneNumber: true, profile: { select: { firstName: true, lastName: true } } } as const;
+  const respond = (rows: { id: string; title: string; fields: Record<string, unknown> }[]) =>
+    res.json({ ok: true, data: { items: rows.slice(0, 25), next: rows.length > 25 ? rows[24]?.id : null } });
+
+  if (section === 'trips') {
+    const trips = await prisma.trip.findMany({
+      ...page,
+      where: search ? { OR: [{ id: search }, { name: match }, { creatorId: search }, { creator: userSearch }] } : {},
+      include: {
+        creator: { select: person },
+        timeline: { orderBy: { order: 'asc' } },
+        itinerary: { orderBy: { day: 'asc' } },
+        checklist: true,
+        _count: { select: { members: true, requests: true, bookings: true, reviews: true } },
+      },
+    });
+    return respond(trips.map((trip) => ({
+      id: trip.id, title: trip.name,
+      fields: { ...trip, creator: trip.creator ? { ...trip.creator, name: displayName(trip.creator) } : null },
+    })));
+  }
+  if (section === 'guides') {
+    const guides = await prisma.guideProfile.findMany({
+      ...page,
+      where: search ? { OR: [{ id: search }, { user: userSearch }] } : {},
+      select: {
+        id: true, userId: true, user: { select: person }, licenseNumber: true,
+        verifiedStatus: true, experienceYears: true, expertisePlaces: true, languagesSpoken: true,
+        hourlyRate: true, dailyRate: true, availability: true, rating: true, createdAt: true, updatedAt: true,
+        packages: true, serviceZones: true, _count: { select: { bookings: true, reviews: true, quotes: true } },
+      },
+    });
+    return respond(guides.map(({ licenseNumber, ...guide }) => ({
+      id: guide.id, title: displayName(guide.user), fields: { ...guide, licenceLastFour: licenseNumber.slice(-4) },
+    })));
+  }
+  const rows = await prisma.user.findMany({
+    ...page,
+    where: {
+      ...userSearch,
+      ...(section === 'organizers' ? { AND: [{ OR: [
+        { role: 'ORGANIZER' }, { organizerUpiId: { not: null } }, { createdTrips: { some: {} } },
+      ] }] } : {}),
+    },
+    select: {
+      ...person, role: true, verificationStatus: true, createdAt: true, updatedAt: true,
+      organizerUpiId: true, profile: true,
+      guideProfile: { select: { id: true, verifiedStatus: true } },
+      createdTrips: { select: { id: true, name: true, status: true, startDate: true }, take: 25, orderBy: { startDate: 'desc' } },
+      tripMemberships: { select: { tripId: true, role: true, trip: { select: { name: true } } },
+        take: 25, orderBy: { joinedAt: 'desc' } },
+      _count: { select: { createdTrips: true, tripMemberships: true, joinRequests: true } },
+    },
+  });
+  return respond(rows.map((row) => ({ id: row.id, title: displayName(row), fields: row })));
+});
+
+
+const managedBookingStatuses = ['PAYMENT_COMPLETED', 'ALLOCATION_PENDING', 'CONFIRMED'] as const;
+
+router.get('/admin/management', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can open management.');
+  const [users, organizers, trips, activeTrips, guides, tripRequests, bookings, guideBookings, openReports, recentUsers, recentTrips, recentBookings, recentReports] = await Promise.all([
+    prisma.user.count(),
+    prisma.user.count({ where: { OR: [{ role: 'ORGANIZER' }, { organizerUpiId: { not: null } }, { createdTrips: { some: {} } }] } }),
+    prisma.trip.count(),
+    prisma.trip.count({ where: { status: 'ACTIVE' } }),
+    prisma.guideProfile.count(),
+    prisma.joinRequest.count(),
+    prisma.joinRequest.count({ where: { status: { in: [...managedBookingStatuses] } } }),
+    prisma.booking.count({ where: { type: 'GUIDE' } }),
+    prisma.safetyReport.count({ where: { status: 'OPEN' } }),
+    prisma.user.findMany({ orderBy: { createdAt: 'desc' }, take: 6,
+      select: { id: true, email: true, role: true, createdAt: true, organizerUpiId: true,
+        profile: { select: { firstName: true, lastName: true } }, _count: { select: { createdTrips: true } } } }),
+    prisma.trip.findMany({ orderBy: { createdAt: 'desc' }, take: 6,
+      select: { id: true, name: true, status: true, cities: true, startDate: true, availableSeats: true, totalSeats: true } }),
+    prisma.joinRequest.findMany({ orderBy: { updatedAt: 'desc' }, take: 8,
+      select: { id: true, status: true, partySize: true, updatedAt: true,
+        user: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
+        trip: { select: { name: true } } } }),
+    prisma.safetyReport.findMany({ where: { status: 'OPEN' }, orderBy: { createdAt: 'desc' }, take: 6,
+      select: { id: true, kind: true, reason: true, subjectUserId: true, reporterId: true, createdAt: true } }),
+  ]);
+  return res.json({ ok: true, data: {
+    users, organizers, trips, activeTrips, guides, tripRequests, bookings, guideBookings, openReports,
+    recentUsers: recentUsers.map((user) => ({ id: user.id, name: displayName(user),
+      role: user.role === 'TOURIST' && (user.organizerUpiId || user._count.createdTrips > 0) ? 'ORGANIZER' : user.role,
+      createdAt: user.createdAt })),
+    recentTrips,
+    recentBookings: recentBookings.map(({ user, trip, ...booking }) => ({ ...booking, userId: user.id, travellerName: displayName(user), tripName: trip.name })),
+    recentReports,
+  } });
+});
+
+const userRecordQuery = z.object({
+  section: z.string().min(1).max(30).default('overview'),
+  after: z.uuid().optional(),
+});
+
+router.get('/admin/users/:userId', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can open user records.');
+  const id = z.uuid().safeParse(req.params.userId);
+  const query = userRecordQuery.safeParse(req.query);
+  if (!id.success || !query.success) return fail(res, 400, 'VALIDATION_FAILED', 'Check the user record request.');
+  const { section, after } = query.data;
+  const userId = id.data;
+  if (section === 'overview') {
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: {
+      id: true, email: true, phoneNumber: true, role: true, createdAt: true, updatedAt: true,
+      verificationStatus: true, organizerUpiId: true, profile: true,
+      guideProfile: { select: { id: true, verifiedStatus: true, experienceYears: true, expertisePlaces: true,
+        languagesSpoken: true, hourlyRate: true, dailyRate: true, rating: true, availability: true,
+        packages: true, serviceZones: true, createdAt: true, updatedAt: true } },
+      wallet: { select: { balance: true, rewardPoints: true } },
+      contentAcceptance: { select: { version: true, acceptedAt: true } },
+      safetyStatus: { select: { suspended: true, reason: true, updatedAt: true } },
+      socialLogins: { select: { provider: true, createdAt: true } },
+      _count: { select: {
+        createdTrips: true, tripMemberships: true, joinRequests: true, bookings: true, tripPaymentOrders: true,
+        createdGroups: true, groupMemberships: true, groupPosts: true, groupComments: true, stories: true,
+        storyLikes: true, storyViews: true, blogs: true, likes: true, comments: true, followers: true, following: true,
+        chatMemberships: true, sentMessages: true, guideReviews: true, savedDestinations: true, sessions: true,
+        notifications: true, consentRecords: true, sosAlerts: true,
+      } },
+    } });
+    if (!user) return fail(res, 404, 'NOT_FOUND', 'User account not found.');
+    const [tripBookings, guideBookings] = await Promise.all([
+      prisma.joinRequest.count({ where: { userId, status: { in: [...managedBookingStatuses] } } }),
+      prisma.booking.count({ where: { type: 'GUIDE', OR: [{ userId }, { guide: { userId } }] } }),
+      prisma.adminLog.create({ data: { adminId: requireUserId(req), action: 'USER_RECORD_VIEW:' + userId } }),
+    ]);
+    return res.json({ ok: true, data: { title: displayName(user), fields: {
+      ...user, _count: { ...user._count, tripBookings, guideBookings },
+    } } });
+  }
+
+  if (!(await prisma.user.count({ where: { id: userId } }))) return fail(res, 404, 'NOT_FOUND', 'User account not found.');
+  if (section === 'activity') {
+    const sources = userRecordSources(prisma, userId, 8);
+    const latest = await Promise.all(Object.entries(sources).map(async ([source, load]) => {
+      const records: Array<{ id: string } & Record<string, unknown>> = await load();
+      return records.flatMap((record) => {
+        const stamps = {
+          created: record.createdAt ?? record.joinedAt ?? record.startedAt ?? record.alertTime,
+          captured: record.capturedAt, refunded: record.refundedAt, 'payout sent': record.payoutSentAt,
+          'payout acknowledged': record.payoutReceivedAt, 'bank credit recorded': record.settlementRecordedAt,
+          'story last viewed': record.lastViewedAt, 'session revoked': record.revokedAt, resolved: record.resolvedAt, 'report reviewed': record.reviewedAt,
+          updated: record.updatedAt instanceof Date && record.createdAt instanceof Date &&
+            record.updatedAt.getTime() > record.createdAt.getTime() ? record.updatedAt : undefined,
+        };
+        return Object.entries(stamps).flatMap(([event, date]) =>
+          date instanceof Date ? [{ id: record.id + ':' + event, source, event, date, reference: record.id }] : []);
+      });
+    }));
+    return res.json({ ok: true, data: {
+      items: latest.flat().sort((a, b) => b.date.getTime() - a.date.getTime()).slice(0, 60), next: null,
+    } });
+  }
+
+  const sources = userRecordSources(prisma, userId, 26, after);
+  if (!Object.hasOwn(sources, section)) return fail(res, 400, 'VALIDATION_FAILED', 'Unknown user record section.');
+  const records = await sources[section as keyof typeof sources]();
+  return res.json({ ok: true, data: { items: records.slice(0, 25), next: records.length > 25 ? records[24]?.id : null } });
+});
+
+const settlementSchema = z.object({
+  reference: z.string().trim().min(6).max(80).regex(/^[a-z0-9_-]+$/i),
+  amount: z.string().regex(/^\d{1,10}(?:\.\d{1,2})?$/),
+  date: z.iso.date().refine((date) => date <= new Date().toISOString().slice(0, 10)),
+});
+
+router.put('/admin/:orderId/settlement', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can record bank settlement.');
+  const id = z.uuid().safeParse(req.params.orderId);
+  const parsed = settlementSchema.safeParse(req.body);
+  if (!id.success || !parsed.success) return fail(res, 400, 'VALIDATION_FAILED', 'Enter the bank credit, its reference, and the settlement date.');
+  const amount = new Decimal(parsed.data.amount);
+  if (amount.lte(0)) return fail(res, 400, 'VALIDATION_FAILED', 'Bank credit must be greater than zero.');
+  const owner = requireUserId(req);
+  const result = await prisma.tripPaymentOrder.updateMany({
+    where: {
+      id: id.data, gateway: 'RAZORPAY', razorpayPaymentId: { not: null },
+      status: { in: [...capturedStatuses] }, amount: { gte: amount }, settlementRecordedAt: null,
+      OR: [{ paymentMode: 'LIVE' }, ...(env.RAZORPAY_KEY_ID?.startsWith('rzp_live_') ? [{ paymentMode: null }] : [])],
+    },
+    data: {
+      paymentMode: 'LIVE', settlementAmount: amount, settlementReference: parsed.data.reference,
+      settledAt: new Date(parsed.data.date + 'T00:00:00.000Z'), settlementRecordedAt: new Date(), settlementRecordedBy: owner,
+    },
+  });
+  if (!result.count) return fail(res, 409, 'INVALID_STATUS', 'Use an unreconciled live capture and a credit no greater than the payment amount.');
+  return res.json({ ok: true, data: { saved: true } });
 });
 
 const actionSchema = z.discriminatedUnion('action', [

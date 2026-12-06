@@ -233,6 +233,7 @@ router.post('/register', async (req, res) => {
 const loginSchema = z.object({
   phoneNumber: z.string().min(1).max(30),
   password: z.string().min(1).max(200),
+  portal: z.literal('admin').optional(),
 });
 
 router.post('/login', async (req, res) => {
@@ -280,12 +281,20 @@ router.post('/login', async (req, res) => {
 
     await recordSuccess(phoneNumber);
 
+    const adminPortal = parsed.data.portal === 'admin';
+    if (adminPortal && (user.role !== 'ADMIN' || user.id !== env.MANUAL_PAYOUT_OWNER_ID)) {
+      return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'This account cannot access the admin portal.' } });
+    }
+
     const accessToken = issueAccessToken({
       id: user.id,
       userId: user.id,
       role: user.role,
       email: user.email ?? undefined,
     });
+    if (adminPortal) {
+      return res.set('Cache-Control', 'no-store').json({ ok: true, data: { token: accessToken } });
+    }
     const refreshToken = await issueRefreshToken(user.id, requestMeta(req));
 
     return res.status(200).json({
