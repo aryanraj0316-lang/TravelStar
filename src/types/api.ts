@@ -876,7 +876,7 @@ export interface TripPaymentOrder {
   razorpayOrderId: string | null;
   walletDebit: Money | null;
   gatewayDebit: Money | null;
-  /** 4.5% platform fee / 95.5% organizer share of `amount`. */
+  /** 5% platform fee / 95% organizer share of `amount`. */
   platformFee?: Money | null;
   organizerAmount?: Money | null;
   /** Issued once payment is captured, e.g. "TST-8F92A1". */
@@ -1003,6 +1003,7 @@ export interface PendingAllocationTraveller {
   toCity: string | null;
   verificationToken: string | null;
   requiresToken: boolean;
+  awaitingPayoutReceipt?: boolean;
   tokenVerified: boolean;
   amountPaid: Money | null;
   organizerAmount: Money | null;

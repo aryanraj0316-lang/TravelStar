@@ -16,9 +16,7 @@ import type { Server as SocketIOServer } from 'socket.io';
 //   PAYMENT_PENDING ──pay──► PAYMENT_COMPLETED ──organizer allocates──► CONFIRMED
 //                    (seats held, token issued)        (member + group chat)
 //
-// Payment never makes anyone a member and never adds them to the group chat:
-// it holds their seats and issues a verification token. Only the organizer's
-// allocation (services/trip-membership.ts admitAllocatedMember) admits them.
+// Captured Razorpay payments grant chat access. Allocation completes trip membership.
 
 // ── Razorpay client (lazy singleton) ──────────────────────────────────────
 
@@ -56,11 +54,11 @@ export function testPaymentsAllowed(): boolean {
 // ── Pricing, platform fee and tokens ───────────────────────────────────────
 
 /** The platform's non-refundable handling share of every booking. */
-export const PLATFORM_FEE_RATE = 0.045;
+export const PLATFORM_FEE_RATE = 0.05;
 
 /**
- * Splits a booking total into the platform's 4.5% fee and the organizer's
- * 95.5% share. Rounded to the paisa, with the organizer share computed as
+ * Splits a booking total into the platform's 5% fee and the organizer's
+ * 95% share. Rounded to the paisa, with the organizer share computed as
  * the remainder so the two always add back up to the total exactly.
  */
 export function computeFeeSplit(total: Decimal | number | string): {
@@ -171,21 +169,22 @@ async function freshIdempotencyKey(key: string): Promise<string> {
  * changed the price (or the party changed) since checkout was opened, a new
  * order is made at the current amount. The old one stays on record, and a
  * payment that still lands on it is refunded (see captureAndHoldSeat). The
- * 4.5% / 95.5% split is fixed on the order at creation.
+ * 5% / 95% split is fixed on the order at creation.
  */
 export async function getOrCreatePaymentOrder(opts: {
   joinRequestId: string;
   userId: string;
   amount: Decimal;
   idempotencyKey: string;
+  payoutUpiId?: string | null;
 }) {
-  const { joinRequestId, userId, amount, idempotencyKey } = opts;
+  const { joinRequestId, userId, amount, idempotencyKey, payoutUpiId } = opts;
 
   const current = await currentPaymentOrder(joinRequestId);
   if (current) {
     // A payment is landing or has landed: never open a second checkout.
     if (current.status === 'PENDING' || current.status === 'CAPTURED') return current;
-    if (current.gateway === 'RAZORPAY' && current.status === 'CREATED' && new Decimal(current.amount).equals(amount)) {
+    if (current.gateway === 'RAZORPAY' && current.status === 'CREATED' && new Decimal(current.amount).equals(amount) && (current.payoutUpiId || !payoutUpiId)) {
       return current;
     }
   }
@@ -197,6 +196,7 @@ export async function getOrCreatePaymentOrder(opts: {
     amount,
     gateway: 'RAZORPAY',
     razorpayOrderId: rzpOrder.id,
+    payoutUpiId: payoutUpiId ?? null,
     status: 'CREATED',
     idempotencyKey: await freshIdempotencyKey(idempotencyKey),
     gatewayDebit: amount,
@@ -284,10 +284,51 @@ async function completePayment(
         fromStatuses: ['PAYMENT_PENDING'],
         toStatus: 'PAYMENT_COMPLETED',
         extra: async (tx) => {
-          await tx.tripPaymentOrder.update({
+          const order = await tx.tripPaymentOrder.update({
             where: { id: orderId },
             data: { ...orderData, status: 'CAPTURED', verificationToken: token },
+            include: { joinRequest: { include: { trip: true } } },
           });
+          if (order.gateway === 'RAZORPAY' || order.payoutUpiId) {
+            const trip = order.joinRequest.trip;
+            const room = await tx.chatRoom.upsert({
+              where: { tripId: trip.id },
+              update: {},
+              create: { tripId: trip.id, name: trip.name, isGroup: true },
+            });
+            await tx.chatRoomMember.createMany({
+              data: [trip.creatorId, order.userId].map((userId) => ({ chatRoomId: room.id, userId })),
+              skipDuplicates: true,
+            });
+            if (order.payoutUpiId) {
+              await tx.notification.create({
+                data: {
+                  userId: order.userId,
+                  type: 'TRIP',
+                  category: 'PAYMENT_SUCCESS',
+                  title: `Payment verified — ${trip.name}`,
+                  content: `Booking token: ${token}\nAmount paid: ₹${order.amount.toFixed(2)}\nYou can enter the trip group chat now. Your organizer will assign your seat and rooms.`,
+                  time: 'Just now',
+                  unread: true,
+                  tripId: trip.id,
+                },
+              });
+              await tx.notification.create({
+                data: {
+                  userId: trip.creatorId,
+                  type: 'TRIP',
+                  category: 'PAYMENT_SUCCESS',
+                  title: `Trip booked — ${trip.name}`,
+                  content: `A traveller has booked and joined the group chat. Yatrenzo will send your ₹${order.organizerAmount?.toFixed(2)} share to your trip UPI ID. Confirm receipt in Payouts to continue with seat and room allocation.`,
+                  time: 'Just now',
+                  unread: true,
+                  tripId: trip.id,
+                  joinRequestId,
+                  subjectUserId: order.userId,
+                },
+              });
+            }
+          }
         },
       });
       return held.ok ? { ok: true, token } : held;
@@ -436,6 +477,7 @@ export async function captureAndHoldSeat(opts: {
   const done = await completePayment(order.id, order.joinRequestId, {
     razorpayPaymentId,
     gateway: 'RAZORPAY',
+    payoutUpiId: order.payoutUpiId ?? order.joinRequest.trip.payoutUpiId,
   });
 
   if (!done.ok) {
@@ -506,12 +548,14 @@ export async function payFromWallet(
   }
   if (jr.status !== 'PAYMENT_PENDING') return { ok: false, reason: 'NOT_PAYABLE' };
 
+  if (env.NODE_ENV === 'production' && (!jr.trip.payoutUpiId || !env.MANUAL_PAYOUT_OWNER_ID)) return { ok: false, reason: 'NOT_PAYABLE' };
   const amount = amountForRequest(jr, jr.trip.budget);
   const split = computeFeeSplit(amount);
   const orderData = {
     userId,
     amount,
     gateway: 'WALLET',
+    payoutUpiId: jr.trip.payoutUpiId,
     status: 'PENDING' as const,
     walletDebit: amount,
     gatewayDebit: null,
@@ -641,11 +685,14 @@ export async function refundOrder(orderId: string, requested: Decimal, reason: s
 
   const status = amount.gte(order.amount) ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
   const claimed = await prisma.tripPaymentOrder.updateMany({
-    where: { id: orderId, status: 'CAPTURED' },
-    data: { status, refundedAmount: amount, refundedAt: new Date() },
+    where: { id: orderId, status: 'CAPTURED', OR: [{ payoutClaimedBy: null }, { payoutSentAt: { not: null } }] },
+    data: { status, refundedAmount: amount, refundedAt: new Date(), ...(order.gateway === 'RAZORPAY' ? { refundStatus: 'PROCESSING' as const } : {}) },
   });
   if (claimed.count === 0) {
     const now = await prisma.tripPaymentOrder.findUnique({ where: { id: orderId } });
+    if (now?.payoutClaimedBy && !now.payoutSentAt) {
+      return { ok: false, reason: 'GATEWAY_ERROR', message: 'A payout is being reconciled. Please retry cancellation after it is resolved.' };
+    }
     return { ok: true, refundedAmount: new Decimal(now?.refundedAmount ?? 0), alreadyRefunded: true };
   }
 
@@ -688,7 +735,7 @@ export async function refundOrder(orderId: string, requested: Decimal, reason: s
   } catch (err) {
     await prisma.tripPaymentOrder.updateMany({
       where: { id: orderId, status },
-      data: { status: 'CAPTURED', refundedAmount: null, refundedAt: null },
+      data: { status: 'CAPTURED', refundedAmount: null, refundedAt: null, refundStatus: null },
     });
     // The booking stands, so the organizer is owed their share again.
     await restorePayoutAfterFailedRefund(orderId, reversal).catch((restoreErr) =>
@@ -703,7 +750,7 @@ export async function refundOrder(orderId: string, requested: Decimal, reason: s
   // Money has moved: a failure to record the refund id must not undo that.
   if (refundId) {
     await prisma.tripPaymentOrder
-      .update({ where: { id: orderId }, data: { razorpayRefundId: refundId, refundStatus: 'PROCESSING' } })
+      .update({ where: { id: orderId }, data: { razorpayRefundId: refundId } })
       .catch((err) => logger.error('[TripPayments] Refund sent but its id was not saved', { orderId, refundId, err }));
   }
 
@@ -766,7 +813,7 @@ async function notifyTraveller(
 /**
  * After payment: the traveller gets a receipt carrying their verification
  * token; the organizer is told a seat is paid for and must be allocated,
- * with the same token to check against. Nobody is added to any chat here.
+ * with the same token to check against. Chat access was granted at capture.
  */
 async function dispatchPaymentCompletedNotifications(orderId: string, io?: SocketIOServer | null) {
   try {
@@ -774,7 +821,7 @@ async function dispatchPaymentCompletedNotifications(orderId: string, io?: Socke
       where: { id: orderId },
       include: {
         user: { include: { profile: true } },
-        joinRequest: { include: { trip: { select: { id: true, name: true, creatorId: true } } } },
+        joinRequest: { include: { trip: { select: { id: true, name: true, creatorId: true, chatRoom: { select: { id: true } } } } } },
       },
     });
     if (!order || !order.verificationToken) return;
@@ -783,16 +830,52 @@ async function dispatchPaymentCompletedNotifications(orderId: string, io?: Socke
     const seats = order.joinRequest.partySize;
     const seatLabel = seats > 1 ? `${seats} seats` : '1 seat';
 
-    await notifyTraveller(order.userId, {
+    if (!order.payoutUpiId) await notifyTraveller(order.userId, {
       title: `Payment verified — ${trip.name}`,
       content:
         `Booking token: ${order.verificationToken}\nAmount paid: ${amountLabel} (${seatLabel})\n` +
-        'The organizer will verify your token and assign your seat and hotel rooms shortly.',
+        ((order.gateway === 'RAZORPAY' || order.payoutUpiId)
+          ? 'You can enter the trip group chat now. Your organizer will assign your seat and rooms.'
+          : 'The organizer will verify your token and assign your seat and hotel rooms shortly.'),
       tripId: trip.id,
       io,
     });
 
+    if (trip.chatRoom && (order.gateway === 'RAZORPAY' || order.payoutUpiId)) {
+      io?.to(order.userId).emit('addedToChat', { tripId: trip.id, chatRoomId: trip.chatRoom.id, tripName: trip.name });
+    }
     if (trip.creatorId === order.userId) return;
+    if (order.payoutUpiId) {
+      const receipt = await prisma.notification.findFirst({
+        where: {
+          userId: order.userId,
+          tripId: trip.id,
+          category: 'PAYMENT_SUCCESS',
+          content: { startsWith: `Booking token: ${order.verificationToken}\n` },
+        },
+      });
+      if (receipt) {
+        io?.to(order.userId).emit('notificationReceived', receipt);
+        await sendPushToUsers([order.userId], 'TRIP', {
+          title: receipt.title,
+          body: 'Your payment is verified. You can enter the trip group chat.',
+          data: { screen: 'trip-pass', tripId: trip.id },
+        });
+      }
+      const alert = await prisma.notification.findFirst({
+        where: { userId: trip.creatorId, joinRequestId: order.joinRequestId, category: 'PAYMENT_SUCCESS' },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (alert) {
+        io?.to(trip.creatorId).emit('notificationReceived', alert);
+        await sendPushToUsers([trip.creatorId], 'TRIP', {
+          title: alert.title,
+          body: 'A traveller booked your trip. Yatrenzo will send your share by UPI.',
+          data: { screen: 'payouts' },
+        });
+      }
+      return;
+    }
     const title = `Payment received — ${trip.name}`;
     const organizerShare = order.organizerAmount ? `₹${Number(order.organizerAmount).toFixed(2)}` : amountLabel;
     // Paying is the traveller's request to join, so the details they filled
@@ -801,7 +884,7 @@ async function dispatchPaymentCompletedNotifications(orderId: string, io?: Socke
     const details = parseStoredTravellerDetails(order.joinRequest.travellerDetails);
     const content =
       `${displayName(order.user)} paid ${amountLabel} (${seatLabel}). Token: ${order.verificationToken}\n` +
-      `Your share after the 4.5% platform fee: ${organizerShare}.\n` +
+      `Your share after the platform fee: ${organizerShare}.\n` +
       'Verify the token and assign their seat and rooms to confirm the booking, or decline it for a full refund.' +
       (details ? `\n\n${formatTravellerDetails(details)}` : '');
     const created = await prisma.notification.create({

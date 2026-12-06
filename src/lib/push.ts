@@ -166,6 +166,8 @@ export function routeForNotificationData(data: Record<string, unknown> | undefin
       return tripId ? `/trip-pass?tripId=${encodeURIComponent(tripId)}` : '/bookings';
     case 'bookings':
       return '/bookings';
+    case 'payouts':
+      return '/payouts';
     // A trip enquiry is organizer work, so it opens that trip's Chats &
     // Approvals tab in the organizer portal rather than the chat inbox.
     // A join request opens the Approvals sub-tab instead of the chat list.

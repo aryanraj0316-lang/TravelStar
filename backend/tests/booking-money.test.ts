@@ -8,22 +8,22 @@ const HOUR = 60 * 60 * 1000;
 const now = new Date('2026-10-01T00:00:00Z');
 const startIn = (hours: number) => new Date(now.getTime() + hours * HOUR);
 
-describe('platform fee split (4.5% / 95.5%)', () => {
+describe('platform fee split (5% / 95%)', () => {
   it('splits a round amount exactly', () => {
     const { platformFee, organizerAmount } = computeFeeSplit(1500);
-    expect(platformFee.toString()).toBe('67.5');
-    expect(organizerAmount.toString()).toBe('1432.5');
+    expect(platformFee.toString()).toBe('75');
+    expect(organizerAmount.toString()).toBe('1425');
   });
 
   it('rounds the fee to the paisa and gives the organizer the exact remainder', () => {
     const total = new Decimal('999.99');
     const { platformFee, organizerAmount } = computeFeeSplit(total);
-    expect(platformFee.toString()).toBe('45'); // 44.99955 → 45.00
+    expect(platformFee.toString()).toBe('50');
     expect(platformFee.add(organizerAmount).equals(total)).toBe(true);
   });
 
-  it('uses a 4.5% rate', () => {
-    expect(PLATFORM_FEE_RATE).toBe(0.045);
+  it('uses a 5% rate', () => {
+    expect(PLATFORM_FEE_RATE).toBe(0.05);
   });
 });
 

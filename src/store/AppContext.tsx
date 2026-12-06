@@ -11,6 +11,7 @@ import { toast, errorToastMessage } from '@/lib/feedback';
 import { enqueueMutation, registerMutationHandler } from '@/lib/offline-mutation-queue';
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { AppState } from 'react-native';
+import { router } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/query-keys';
 import { prefetchLaunchData } from '@/lib/prefetch-launch';
@@ -1205,6 +1206,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addTrip = useCallback(
     async (trip: CreateTripInput): Promise<Trip | null> => {
       try {
+        const settings = await apiService.getOrganizerUpiSettings();
+        if (!settings?.upiId) {
+          setCurrentRole('ORGANIZER');
+          toast('Save your organizer UPI ID before creating a trip.', 'info');
+          router.push('/payouts');
+          return null;
+        }
         const created = await apiService.createTrip(trip);
         if (created) {
           if (!created.creatorAvatar && profile.avatar) {

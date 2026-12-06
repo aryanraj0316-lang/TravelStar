@@ -40,8 +40,7 @@ export default function TripPaymentScreen() {
   const [order, setOrder] = useState<TripPaymentOrder | null>(null);
   const [payingGateway, setPayingGateway] = useState(false);
   // Set once a payment succeeds: the receipt with the booking token is shown
-  // in place of the payment methods. Paying never opens the group chat —
-  // that follows the organizer's allocation.
+  // in place of the payment methods.
   const [receipt, setReceipt] = useState<Pick<VerifyPaymentResult, 'verificationToken' | 'amount'> | null>(null);
   // Why the last checkout attempt did not complete, with a retry right
   // beside it — a cancelled or failed payment never silently resets.
@@ -295,7 +294,7 @@ export default function TripPaymentScreen() {
             <Text style={styles.amountValue}>{formatINR(receipt?.amount ?? order.amount)}</Text>
           </View>
 
-          {/* Breakdown: the fare is all the traveller pays; the 4.5%
+          {/* Breakdown: the fare is all the traveller pays; the
               platform fee comes out of it (it is not added on top). */}
           <View style={styles.breakdownRow}>
             <Text style={styles.breakdownLabel}>{`Trip fare${seatsLabel}`}</Text>
@@ -303,7 +302,7 @@ export default function TripPaymentScreen() {
           </View>
           {order.platformFee ? (
             <View style={styles.breakdownRow}>
-              <Text style={styles.breakdownLabel}>Platform fee (4.5%, included)</Text>
+              <Text style={styles.breakdownLabel}>Platform fee (included)</Text>
               <Text style={styles.breakdownValue}>{formatINR(order.platformFee)}</Text>
             </View>
           ) : null}
@@ -327,7 +326,7 @@ export default function TripPaymentScreen() {
             <Text style={styles.confirmedSub}>
               {isConfirmed
                 ? 'Your seat and rooms are assigned. Open your Trip Pass to see them and enter the group chat.'
-                : 'Payment verified! The organizer will verify your token and assign your seat and hotel rooms shortly.'}
+                : 'Payment verified. Open My Booking to access the group chat and check your allocation status.'}
             </Text>
             <TouchableOpacity
               style={styles.chatActionBtn}
@@ -393,7 +392,7 @@ export default function TripPaymentScreen() {
             <View style={styles.guaranteeBox}>
               <Info size={16} color={C.textMuted} />
               <Text style={styles.guaranteeText}>
-                Your seat is reserved the moment payment is verified, and you get a booking token. If the organizer rejects the booking you are refunded in full to your original payment method. Cancellations: 95.5% back 7+ days before departure, 50% within 3–7 days, none inside 3 days.
+                Your seat is reserved the moment payment is verified, and you get a booking token. If the organizer rejects the booking you are refunded in full to your original payment method. Cancellations: fare minus the platform fee 7+ days before departure, 50% within 3–7 days, none inside 3 days.
               </Text>
             </View>
           </View>

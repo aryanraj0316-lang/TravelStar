@@ -109,40 +109,40 @@ afterAll(async () => {
 });
 
 describe('tiered cancellation', () => {
-  it('7+ days out: refunds 95.5% and releases seat, membership, allocations and group chat', async () => {
+  it('7+ days out: refunds 95% and releases seat, membership, allocations and group chat', async () => {
     const tripId = await makeTrip({ daysAway: 10 });
     const { traveller, joinRequestId, chatRoomId } = await confirmedWalletBooking(tripId, 'Early Canceller');
     expect(await walletBalance(traveller.userId)).toBe(3000);
     expect((await prisma.trip.findUnique({ where: { id: tripId } }))!.availableSeats).toBe(4);
 
     const quote = await request(app).get(`/api/v1/trips/${tripId}/my-booking`).set(auth(traveller.token));
-    expect(quote.body.data.cancellation.refundAmount).toBe('1910.00');
+    expect(quote.body.data.cancellation.refundAmount).toBe('1900.00');
 
     const res = await request(app).post(`/api/v1/trips/${tripId}/cancel-booking`).set(auth(traveller.token));
     expect(res.status).toBe(200);
     expect(res.body.data.status).toBe('REFUNDED');
-    expect(res.body.data.refundAmount).toBe('1910.00');
+    expect(res.body.data.refundAmount).toBe('1900.00');
 
-    expect(await walletBalance(traveller.userId)).toBe(4910);
+    expect(await walletBalance(traveller.userId)).toBe(4900);
     expect((await prisma.trip.findUnique({ where: { id: tripId } }))!.availableSeats).toBe(5);
     expect(await prisma.tripMember.count({ where: { tripId, userId: traveller.userId } })).toBe(0);
     expect(await prisma.tripMemberAllocation.count({ where: { tripMember: { tripId } } })).toBe(0);
     expect(await prisma.chatRoomMember.count({ where: { chatRoomId, userId: traveller.userId } })).toBe(0);
     const order = await prisma.tripPaymentOrder.findFirst({ where: { joinRequestId }, orderBy: { createdAt: 'desc' } });
     expect(order?.status).toBe('PARTIALLY_REFUNDED');
-    expect(Number(order?.refundedAmount)).toBe(1910);
+    expect(Number(order?.refundedAmount)).toBe(1900);
 
-    // Organizer keeps nothing; the platform keeps its 4.5%.
+    // Organizer keeps nothing; the platform keeps its 5%.
     const sums = await request(app).get('/api/v1/trips/mine/payment-summaries').set(auth(organizer.token));
     const s = sums.body.data.find((x: { tripId: string }) => x.tripId === tripId);
-    expect(s.collected).toBe('90.00');
-    expect(s.platformFees).toBe('90.00');
+    expect(s.collected).toBe('100.00');
+    expect(s.platformFees).toBe('100.00');
     expect(s.organizerShare).toBe('0.00');
 
     // Cancelling again is harmless — no second refund.
     const again = await request(app).post(`/api/v1/trips/${tripId}/cancel-booking`).set(auth(traveller.token));
     expect(again.status).toBe(409);
-    expect(await walletBalance(traveller.userId)).toBe(4910);
+    expect(await walletBalance(traveller.userId)).toBe(4900);
   }, 120_000);
 
   it('3–7 days out: refunds 50%', async () => {
@@ -265,7 +265,7 @@ describe('Razorpay path (gateway mocked)', () => {
       .set(auth(t.token))
       .send({ joinRequestId, idempotencyKey: `idem-${runId}` });
     expect(init.status).toBe(200);
-    expect(init.body.data.platformFee).toBe('90');
+    expect(init.body.data.platformFee).toBe('100');
 
     const paymentId = `pay_${runId}`;
     const signature = crypto.createHmac('sha256', secret).update(`order_${runId}|${paymentId}`).digest('hex');
@@ -294,7 +294,7 @@ describe('Razorpay path (gateway mocked)', () => {
     mockRefund.mockResolvedValueOnce({ id: `rfnd_${runId}` });
     const cancelled = await request(app).post(`/api/v1/trips/${tripId}/cancel-booking`).set(auth(t.token));
     expect(cancelled.status).toBe(200);
-    expect(mockRefund).toHaveBeenLastCalledWith(paymentId, expect.objectContaining({ amount: 191000 }));
+    expect(mockRefund).toHaveBeenLastCalledWith(paymentId, expect.objectContaining({ amount: 190000 }));
     const order = await prisma.tripPaymentOrder.findFirst({ where: { joinRequestId }, orderBy: { createdAt: 'desc' } });
     expect(order?.razorpayRefundId).toBe(`rfnd_${runId}`);
     expect((await prisma.trip.findUnique({ where: { id: tripId } }))!.availableSeats).toBe(5);

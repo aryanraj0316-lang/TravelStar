@@ -64,7 +64,7 @@ const CONDUCT_KEYS: [string, string][] = [
 ];
 
 const POLICY_KEYS: [string, string][] = [
-  ['booking.policy7Days', '7+ days before departure: 95.5% refund (the 4.5% platform fee is non-refundable).'],
+  ['booking.policy7Days', '7+ days before departure: refund minus the platform fee.'],
   ['booking.policy3Days', '3–7 days before departure: 50% refund.'],
   ['booking.policyUnder3Days', 'Less than 3 days before departure: no refund.'],
 ];

@@ -323,6 +323,29 @@ export interface TripDetail extends Trip {
  * non-UUID. Every "Create Trip" tap failed with a 400 until this became an
  * explicit input type that has no `id` field to fill in.
  */
+export interface ManualPayout {
+  id: string;
+  tripId: string;
+  tripName: string;
+  amount: string;
+  upiId: string;
+  paymentId: string | null;
+  source: string;
+  reference: string | null;
+  claimedByMe: boolean;
+  claimed: boolean;
+  sent: boolean;
+  received: boolean;
+  canConfirm: boolean;
+  awaitingAllocation: boolean;
+  reconciliationAmount: string;
+  partiallyRefunded: boolean;
+}
+
+export type ManualPayoutAction =
+  | { action: 'claim' | 'release' | 'received' }
+  | { action: 'sent'; reference: string };
+
 export interface CreateTripInput {
   name: string;
   description?: string;
@@ -1267,6 +1290,25 @@ export const apiService = {
   },
 
   // ── Organizer payouts ────────────────────────────────────────────────
+  async getManualPayouts(): Promise<{
+    canManage: boolean;
+    items: ManualPayout[];
+  } | null> {
+    return request('/payouts/manual');
+  },
+
+  async getOrganizerUpiSettings(): Promise<{ upiId: string | null } | null> {
+    return request('/payouts/upi-settings');
+  },
+
+  async saveOrganizerUpiSettings(upiId: string): Promise<{ upiId: string } | null> {
+    return request('/payouts/upi-settings', { method: 'PUT', body: JSON.stringify({ upiId }) });
+  },
+
+  async updateManualPayout(orderId: string, action: ManualPayoutAction): Promise<unknown> {
+    return request(`/payouts/manual/${orderId}`, { method: 'POST', body: JSON.stringify(action) });
+  },
+
   async getPayoutAccount(): Promise<{ account: PayoutAccount | null; payoutsAvailable: boolean } | null> {
     return request('/payouts/account');
   },

@@ -12,6 +12,7 @@ import { coordsForCity, haversineKm, stateForCity } from '../../lib/india-city-c
 import { boundingBox, resolveTripCoordinates } from '../../lib/trip-coordinates';
 import { extractRouteWaypoints, findGuidesForRoute } from '../../services/guide-route-matching';
 import { computeBalances, paiseToRupeeString, rupeesToPaise, settle } from '../../services/expense-split';
+import { env } from '../../config/env';
 import { createTripCoverUploadUrl, ObjectStorageNotConfiguredError } from '../../lib/object-storage';
 import { sendPushToUsers } from '../../lib/push';
 
@@ -902,6 +903,13 @@ router.post('/', async (req, res) => {
       return res.status(404).json({ ok: false, error: { code: 'USER_NOT_FOUND', message: 'Account not found.' } });
     }
 
+    if (env.NODE_ENV === 'production' && !user.organizerUpiId) {
+      return res.status(409).json({
+        ok: false,
+        error: { code: 'INVALID_STATUS', message: 'Set up your organizer UPI ID in Profile → Payouts before creating a trip.' },
+      });
+    }
+
     const durationDays = Math.max(
       1,
       Math.round((data.endDate.getTime() - data.startDate.getTime()) / (24 * 60 * 60 * 1000)),
@@ -930,6 +938,7 @@ router.post('/', async (req, res) => {
           endDate: data.endDate,
           durationDays,
           budget: data.budget,
+          payoutUpiId: user.organizerUpiId,
           availableSeats: data.totalSeats,
           totalSeats: data.totalSeats,
           meetingPoint: data.meetingPoint,

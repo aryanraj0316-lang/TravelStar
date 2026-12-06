@@ -1066,29 +1066,31 @@ function ProfileScreen() {
 
               <View style={styles.menuDivider} />
 
-              {/* Payouts — an organizer's share of every confirmed booking,
-                  sent to their linked bank account. */}
-              <TouchableOpacity
-                style={styles.menuItem}
-                activeOpacity={0.7}
-                onPress={() => router.push('/payouts')}
-                accessibilityRole="button"
-                accessibilityLabel={t('profile.payouts', 'Payouts')}
-              >
-                <View style={styles.menuItemLeft}>
-                  <View style={[styles.menuIconBadge, { backgroundColor: '#EFF6FF' }]}>
-                    <Landmark size={16} color="#1D4ED8" />
-                  </View>
-                  <View style={styles.menuItemTextCol}>
-                    <Text style={styles.menuItemTitle}>{t('profile.payouts', 'Payouts')}</Text>
-                    <Text style={styles.menuItemSub}>
-                      {t('profile.payoutsSub', 'Your trip earnings, sent to your bank')}
-                    </Text>
-                  </View>
-                </View>
-                <ChevronRight size={16} color="#94A3B8" />
-              </TouchableOpacity>
-              <View style={styles.menuDivider} />
+              {profile.role === 'ORGANIZER' || profile.role === 'ADMIN' ? (
+                <>
+                  <TouchableOpacity
+                    style={styles.menuItem}
+                    activeOpacity={0.7}
+                    onPress={() => router.push('/payouts')}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('profile.payouts', 'Payouts')}
+                  >
+                    <View style={styles.menuItemLeft}>
+                      <View style={[styles.menuIconBadge, { backgroundColor: '#EFF6FF' }]}>
+                        <Landmark size={16} color="#1D4ED8" />
+                      </View>
+                      <View style={styles.menuItemTextCol}>
+                        <Text style={styles.menuItemTitle}>{t('profile.payouts', 'Payouts')}</Text>
+                        <Text style={styles.menuItemSub}>
+                          {t('profile.payoutsSub', 'Trip earnings and UPI payouts')}
+                        </Text>
+                      </View>
+                    </View>
+                    <ChevronRight size={16} color="#94A3B8" />
+                  </TouchableOpacity>
+                  <View style={styles.menuDivider} />
+                </>
+              ) : null}
 
               {/* Expense Tracker */}
               <TouchableOpacity

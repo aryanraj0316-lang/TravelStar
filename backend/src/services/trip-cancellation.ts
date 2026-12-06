@@ -3,12 +3,12 @@ import type { Server as SocketIOServer } from 'socket.io';
 import prisma from './db';
 import { logger } from '../lib/logger';
 import { releaseSeatAndLeave, SEAT_HOLDING_STATUSES } from './trip-membership';
-import { computeFeeSplit, currentPaymentOrder, displayName, notifyTraveller, refundOrder } from './trip-payments';
+import { currentPaymentOrder, displayName, notifyTraveller, refundOrder } from './trip-payments';
 import { sendPushToUsers } from '../lib/push';
 
 // Tiered cancellation policy, by time left before the trip starts:
 //
-//   ≥ 168 h (7+ days)   → refund 95.5%: everything except the 4.5%
+//   ≥ 168 h (7+ days)   → refund everything except the recorded
 //                         non-refundable platform handling fee
 //   72 h – < 168 h      → refund 50%
 //   < 72 h (or started) → no refund
@@ -50,9 +50,9 @@ export function computeRefundQuote(opts: {
     return { tier: 'NONE', refundPercent: 0, refundAmount: new Decimal(0), hoursBeforeStart };
   }
   if (hours >= FULL_REFUND_MIN_HOURS) {
-    const fee = opts.platformFee != null ? new Decimal(opts.platformFee) : computeFeeSplit(amount).platformFee;
+    const fee = opts.platformFee != null ? new Decimal(opts.platformFee) : amount.mul(0.045).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
     const refundAmount = Decimal.max(amount.sub(fee), 0);
-    return { tier: 'FULL_LESS_FEE', refundPercent: 95.5, refundAmount, hoursBeforeStart };
+    return { tier: 'FULL_LESS_FEE', refundPercent: refundAmount.div(amount).mul(100).toDecimalPlaces(2).toNumber(), refundAmount, hoursBeforeStart };
   }
   if (hours >= PARTIAL_REFUND_MIN_HOURS) {
     return {

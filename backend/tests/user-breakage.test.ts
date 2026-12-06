@@ -23,6 +23,7 @@ jest.mock('razorpay', () =>
 import app from '../src/app';
 import prisma from '../src/services/db';
 import { env } from '../src/config/env';
+import { createPayoutAccount, transferForOrder } from '../src/services/organizer-payouts';
 import { uniqueTestPhone } from './test-phone';
 import { travellers } from './traveller-details-fixture';
 
@@ -104,23 +105,21 @@ async function confirm(organizer: User, tripId: string, joinRequestId: string, t
       allocations: [{ dayNumber: 1, checkpointName: 'Rishikesh', hotelName: 'Ganga View', roomNumber: '12', vehicleNumber: 'UK-07-1234', seatNumber: '5' }],
     });
   expect(res.status).toBe(200);
+  await transferForOrder((await orderFor(joinRequestId))!.id);
 }
 
 async function linkBank(organizer: User) {
   mockAccountCreate.mockResolvedValueOnce({ id: `acc_${next()}`, product_config: { id: `prd_${next()}`, activation_status: 'activated' } });
-  const res = await request(app)
-    .post('/api/v1/payouts/account')
-    .set(auth(organizer.token))
-    .send({
+  const result = await createPayoutAccount(organizer.userId, {
       legalName: 'Ravi Kumar',
       pan: 'ABCPK1234F',
       email: `bank-${next()}@travelstar.test`,
-      phone: '9876543210',
+      phone: '+919876543210',
       beneficiaryName: 'Ravi Kumar',
       accountNumber: '123456789012',
       ifsc: 'HDFC0001234',
     });
-  expect(res.status).toBe(201);
+  expect(result.ok).toBe(true);
 }
 
 async function webhook(payload: object) {
@@ -181,7 +180,7 @@ describe('How real users break TravelStar', () => {
 
     // And a retried "payment.captured" for the real payment must not refund again.
     mockRefund.mockClear();
-    await webhook({ event: 'payment.captured', payload: { payment: { entity: { id: paymentId, order_id: orderId } } } });
+    await webhook({ event: 'payment.captured', payload: { payment: { entity: { id: paymentId, order_id: orderId, amount: 200000, currency: 'INR' } } } });
     expect(mockRefund).not.toHaveBeenCalled();
   }, 120_000);
 

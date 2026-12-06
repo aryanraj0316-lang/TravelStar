@@ -200,6 +200,7 @@ enum ConsentCategory {
 }
 
 model User {
+  organizerUpiId String?
   blocksMade UserBlock[] @relation("Blocker")
   blocksReceived UserBlock[] @relation("Blocked")
   safetyReports SafetyReport[] @relation("Reporter")
@@ -485,6 +486,7 @@ model GuideReel {
 }
 
 model Trip {
+  payoutUpiId String?
   id             String         @id @default(uuid())
   creatorId      String
   creator        User           @relation("TripCreator", fields: [creatorId], references: [id])
@@ -1643,6 +1645,11 @@ model TripPaymentOrder {
   // Organizer payout via Razorpay Route (services/organizer-payouts.ts):
   // NOT_APPLICABLE | AWAITING_ACCOUNT | PROCESSING | ON_HOLD | REVERSED |
   // PARTIALLY_REVERSED | FAILED | MANUAL. Null until the booking is confirmed.
+  payoutUpiId           String?
+  payoutClaimedBy       String?
+  payoutReference       String?                @unique
+  payoutSentAt          DateTime?
+  payoutReceivedAt      DateTime?
   payoutStatus          String?
   payoutAmount          Decimal?               @db.Decimal(12, 2)
   razorpayTransferId    String?                @unique
