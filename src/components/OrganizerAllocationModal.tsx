@@ -334,6 +334,9 @@ function AllocationForm({
       ) : (
         <Text style={styles.muted}>{t('allocation.noTravellerDetails', 'No traveller details were submitted with this booking.')}</Text>
       )}
+      {traveller.awaitingPayoutReceipt ? (
+        <Text style={styles.muted}>Confirm your UPI receipt in Profile → Payouts before verifying the booking token or allocating seats and rooms.</Text>
+      ) : null}
       {traveller.requiresToken ? (
         <View style={[styles.tokenCard, verified && styles.tokenCardOk]}>
           <View style={styles.tokenHeader}>

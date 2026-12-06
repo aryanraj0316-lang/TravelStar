@@ -75,6 +75,7 @@ const envSchema = z.object({
   RAZORPAY_KEY_ID: z.string().min(1).optional(),
   RAZORPAY_KEY_SECRET: z.string().min(1).optional(),
   RAZORPAY_WEBHOOK_SECRET: z.string().min(1).optional(),
+  MANUAL_PAYOUT_OWNER_ID: z.uuid().optional(),
   // Automated tests only; never enables unpaid bookings in development or production.
   ALLOW_TEST_PAYMENTS: z
     .enum(['true', 'false'])

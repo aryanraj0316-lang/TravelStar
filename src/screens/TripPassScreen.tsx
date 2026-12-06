@@ -190,14 +190,14 @@ export default function TripPassScreen() {
             text={
               booking.status === 'PENDING'
                 ? t('tripPass.pendingBanner', 'The organizer will review your request, then assign your seat and rooms.')
-                : t('tripPass.awaitingAllocationBanner', 'Payment verified! The organizer will verify your token and assign your seat and hotel rooms shortly. Your Trip Pass and the group chat unlock then.')
+                : booking.chatRoomId
+                  ? 'Payment verified. You can join the group chat now. Your Trip Pass will show seat and room details once assigned.'
+                  : 'The organizer will assign your seat and rooms shortly.'
             }
           />
         ) : null}
 
-        {/* Day-by-day passes */}
-        {booking.status === 'CONFIRMED' ? (
-          <>
+        {booking.chatRoomId ? (
             <TouchableOpacity
               style={[styles.primaryBtn, !booking.chatRoomId && styles.btnDisabled]}
               onPress={enterChat}
@@ -207,7 +207,11 @@ export default function TripPassScreen() {
               <MessageCircle size={17} color="#FFF" />
               <Text style={styles.primaryBtnText}>{t('tripPass.enterGroupChat', 'Enter Group Chat')}</Text>
             </TouchableOpacity>
+        ) : null}
 
+        {/* Day-by-day passes */}
+        {booking.status === 'CONFIRMED' ? (
+          <>
             <Text style={styles.sectionTitle}>{t('tripPass.dayByDay', 'Your day-by-day pass')}</Text>
             {booking.allocations.length === 0 ? (
               <Text style={styles.muted}>{t('tripPass.noAllocations', 'Your organizer has not added stop details for this booking.')}</Text>
@@ -244,7 +248,7 @@ export default function TripPassScreen() {
                 : t('tripPass.nothingPaid', 'Nothing has been paid, so cancelling costs nothing.')}
             </Text>
             <Text style={styles.policy}>
-              {t('tripPass.policyShort', '7+ days before: 95.5% back · 3–7 days: 50% · under 3 days: no refund.')}
+              {t('tripPass.policyShort', '7+ days before: fare minus the platform fee · 3–7 days: 50% · under 3 days: no refund.')}
             </Text>
             <TouchableOpacity style={styles.cancelBtn} onPress={() => void cancel()} disabled={cancelling} accessibilityRole="button">
               {cancelling ? <ActivityIndicator size="small" color={C.redText} /> : <Text style={styles.cancelBtnText}>{t('tripPass.cancelConfirm', 'Cancel booking')}</Text>}
@@ -321,7 +325,7 @@ function Receipt({ booking }: { booking: MyBooking }) {
     <View style={styles.receipt}>
       <Text style={styles.sectionTitle}>{t('tripPass.receipt', 'Receipt')}</Text>
       <Row label={t('tripPass.amountPaid', 'Amount paid')} value={formatINR(p.amount)} bold />
-      {p.platformFee ? <Row label={t('tripPass.platformFee', 'Platform fee (4.5%, included)')} value={formatINR(p.platformFee)} /> : null}
+      {p.platformFee ? <Row label={t('tripPass.platformFee', 'Platform fee (included)')} value={formatINR(p.platformFee)} /> : null}
       <Row label={t('tripPass.taxes', 'Taxes')} value={t('tripPass.included', 'Included')} />
       {p.paidAt ? <Row label={t('tripPass.paidOn', 'Paid on')} value={formatDate(p.paidAt)} /> : null}
       {p.gateway === 'DIRECT' ? <Row label={t('tripPass.method', 'Method')} value={t('tripPass.testBypass', 'Test bypass (no money taken)')} /> : null}

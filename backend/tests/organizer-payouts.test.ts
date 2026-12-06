@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import request from 'supertest';
+import jwt from 'jsonwebtoken';
 
 // Razorpay is mocked: no network. Every Route call (linked account,
 // transfer, reversal) and refund is recorded so the test can check where
@@ -23,7 +24,9 @@ jest.mock('razorpay', () =>
 import app from '../src/app';
 import prisma from '../src/services/db';
 import { env } from '../src/config/env';
+import { createPayoutAccount, transferForOrder } from '../src/services/organizer-payouts';
 import { uniqueTestPhone } from './test-phone';
+import { TEST_ORGANIZER_AGREEMENT } from './organizer-agreement-fixture';
 import { travellers } from './traveller-details-fixture';
 
 /**
@@ -46,7 +49,7 @@ async function registerUser(label: string): Promise<{ token: string; userId: str
   emails.push(email);
   const res = await request(app)
     .post('/api/v1/auth/register')
-    .send({ name: label, email, phoneNumber: uniqueTestPhone(), password: 'correcthorsebattery' });
+    .send({ termsAccepted: true, name: label, email, phoneNumber: uniqueTestPhone(), password: 'correcthorsebattery' });
   expect(res.status).toBe(201);
   return { token: res.body.data.token, userId: res.body.data.user.id };
 }
@@ -112,6 +115,8 @@ async function confirmedCardBooking(tripId: string, organizerToken: string, labe
       allocations: [{ dayNumber: 1, checkpointName: 'Rishikesh', hotelName: 'Ganga View', roomNumber: '12', vehicleNumber: 'UK-07-TA-1234', seatNumber: '5' }],
     });
   expect(allocated.status).toBe(200);
+  const order = await prisma.tripPaymentOrder.findFirstOrThrow({ where: { joinRequestId } });
+  await transferForOrder(order.id);
   return { traveller: t, joinRequestId, paymentId };
 }
 
@@ -127,6 +132,7 @@ afterAll(async () => {
   delete e.RAZORPAY_KEY_ID;
   delete e.RAZORPAY_KEY_SECRET;
   delete e.RAZORPAY_WEBHOOK_SECRET;
+  delete e.MANUAL_PAYOUT_OWNER_ID;
   const users = await prisma.user.findMany({ where: { email: { in: emails } }, select: { id: true } });
   const ids = users.map((u) => u.id);
   await prisma.tripPaymentOrder.deleteMany({ where: { userId: { in: ids } } });
@@ -171,10 +177,8 @@ describe('organizer payouts', () => {
         active_configuration: { settlement_accounts: [{ verification_status: 'pending' }] },
       },
     });
-    const linked = await request(app).post('/api/v1/payouts/account').set(auth(organizer.token)).send(bank);
-    expect(linked.status).toBe(201);
-    expect(linked.body.data.account.bankAccountLast4).toBe('9012');
-    expect(linked.body.data.account.panMasked).toBe('ABXXXXX34F');
+    const linked = await createPayoutAccount(organizer.userId, { ...bank, phone: '+919876543210' });
+    expect(linked).toMatchObject({ ok: true, account: { bankAccountLast4: '9012', panMasked: 'ABXXXXX34F' } });
     const createBody = mockAccountCreate.mock.calls[0]![0];
     expect(createBody).toMatchObject({ type: 'route', business_type: 'individual', legal_info: { pan: 'ABCPK1234F' } });
     expect(createBody.settlement_accounts[0].bank_account).toMatchObject({ account_number: '123456789012', code: 'HDFC0001234' });
@@ -182,12 +186,12 @@ describe('organizer payouts', () => {
     mockTransfer.mockResolvedValueOnce({ items: [{ id: `trf_${runId}` }] });
     const { traveller, joinRequestId, paymentId } = await confirmedCardBooking(trip.id, organizer.token, 'Route Traveller');
 
-    // ₹2000 booking: organizer's 95.5% (₹1910) held until the trip starts.
+    // ₹2000 booking: organizer's 95% (₹1900) held until the trip starts.
     expect(mockTransfer).toHaveBeenCalledWith(paymentId, {
       transfers: [
         expect.objectContaining({
           account: `acc_${runId}`,
-          amount: 191000,
+          amount: 190000,
           currency: 'INR',
           on_hold: 1,
           on_hold_until: Math.floor(trip.startDate.getTime() / 1000),
@@ -199,17 +203,17 @@ describe('organizer payouts', () => {
     expect(order?.razorpayTransferId).toBe(`trf_${runId}`);
 
     const earnings = await request(app).get('/api/v1/payouts/earnings').set(auth(organizer.token));
-    expect(earnings.body.data.totals.onHold).toBe('1910.00');
-    expect(earnings.body.data.items[0]).toMatchObject({ state: 'ON_HOLD', yourShare: '1910.00', travellerName: expect.any(String) });
+    expect(earnings.body.data.totals.onHold).toBe('1900.00');
+    expect(earnings.body.data.items[0]).toMatchObject({ state: 'ON_HOLD', yourShare: '1900.00', travellerName: expect.any(String) });
 
-    // Cancelled 30 days out: ₹1910 back to the traveller, reversed from the
+    // Cancelled 30 days out: ₹1900 back to the traveller, reversed from the
     // organizer's held share before Razorpay refunds it.
     mockReverse.mockResolvedValueOnce({ id: `rvrsl_${runId}` });
     mockRefund.mockResolvedValueOnce({ id: `rfnd_${runId}` });
     const cancelled = await request(app).post(`/api/v1/trips/${trip.id}/cancel-booking`).set(auth(traveller.token));
     expect(cancelled.status).toBe(200);
-    expect(mockReverse).toHaveBeenCalledWith(`trf_${runId}`, { amount: 191000 });
-    expect(mockRefund).toHaveBeenLastCalledWith(paymentId, expect.objectContaining({ amount: 191000 }));
+    expect(mockReverse).toHaveBeenCalledWith(`trf_${runId}`, { amount: 190000 });
+    expect(mockRefund).toHaveBeenLastCalledWith(paymentId, expect.objectContaining({ amount: 190000 }));
     order = await prisma.tripPaymentOrder.findFirst({ where: { joinRequestId }, orderBy: { createdAt: 'desc' } });
     expect(order?.payoutStatus).toBe('REVERSED');
     expect(order?.refundStatus).toBe('PROCESSING');
@@ -217,7 +221,7 @@ describe('organizer payouts', () => {
     // Razorpay later reports the refund failed: recorded, traveller told.
     const body = JSON.stringify({
       event: 'refund.failed',
-      payload: { refund: { entity: { id: `rfnd_${runId}`, payment_id: paymentId, amount: 191000 } } },
+      payload: { refund: { entity: { id: `rfnd_${runId}`, payment_id: paymentId, amount: 190000 } } },
     });
     const sig = crypto.createHmac('sha256', webhookSecret).update(body).digest('hex');
     const hook = await request(app)
@@ -229,7 +233,7 @@ describe('organizer payouts', () => {
     order = await prisma.tripPaymentOrder.findFirst({ where: { joinRequestId }, orderBy: { createdAt: 'desc' } });
     expect(order?.refundStatus).toBe('FAILED');
     const notice = await prisma.notification.findFirst({ where: { userId: traveller.userId, title: { startsWith: 'Refund delayed' } } });
-    expect(notice?.content).toContain('₹1910.00');
+    expect(notice?.content).toContain('₹1900.00');
   }, 180_000);
 
   it('holds payouts until the organizer links a bank, then sends them', async () => {
@@ -240,36 +244,175 @@ describe('organizer payouts', () => {
     let order = await prisma.tripPaymentOrder.findFirst({ where: { joinRequestId }, orderBy: { createdAt: 'desc' } });
     expect(order?.payoutStatus).toBe('AWAITING_ACCOUNT');
     const before = await request(app).get('/api/v1/payouts/earnings').set(auth(organizer.token));
-    expect(before.body.data.totals.awaitingAccount).toBe('1910.00');
+    expect(before.body.data.totals.awaitingAccount).toBe('1900.00');
 
     mockAccountCreate.mockResolvedValueOnce({ id: `acc_late_${runId}`, product_config: { id: `prd_late_${runId}`, activation_status: 'activated' } });
     mockTransfer.mockResolvedValueOnce({ items: [{ id: `trf_late_${runId}` }] });
-    const linked = await request(app)
-      .post('/api/v1/payouts/account')
-      .set(auth(organizer.token))
-      .send({ ...bank, email: 'late.organizer@travelstar.test' });
-    expect(linked.status).toBe(201);
+    const linked = await createPayoutAccount(organizer.userId, { ...bank, email: 'late.organizer@travelstar.test', phone: '+919876543210' });
+    expect(linked.ok).toBe(true);
 
     expect(mockTransfer).toHaveBeenLastCalledWith(paymentId, {
-      transfers: [expect.objectContaining({ account: `acc_late_${runId}`, amount: 191000 })],
+      transfers: [expect.objectContaining({ account: `acc_late_${runId}`, amount: 190000 })],
     });
     order = await prisma.tripPaymentOrder.findFirst({ where: { joinRequestId }, orderBy: { createdAt: 'desc' } });
     expect(order?.payoutStatus).toBe('ON_HOLD');
 
-    // A second bank link is refused (change it through support).
+    // New bank links are disabled on the public API.
     const again = await request(app).post('/api/v1/payouts/account').set(auth(organizer.token)).send(bank);
     expect(again.status).toBe(409);
   }, 180_000);
 
-  it('refuses a payout account for someone who organizes no trips, and bad bank details', async () => {
+  it('disables Route onboarding through the public API', async () => {
     const nobody = await registerUser('Not Organizer');
     const res = await request(app).post('/api/v1/payouts/account').set(auth(nobody.token)).send(bank);
-    expect(res.status).toBe(403);
-
-    const bad = await request(app)
-      .post('/api/v1/payouts/account')
-      .set(auth(nobody.token))
-      .send({ ...bank, ifsc: 'BAD' });
-    expect(bad.status).toBe(400);
+    expect(res.status).toBe(409);
   });
+});
+
+describe('manual UPI payouts', () => {
+  it('adds the traveller to group chat at capture and allocates after the organizer acknowledges the payout', async () => {
+    const organizer = await registerUser('UPI Organizer');
+    const owner = await registerUser('Yatrenzo Owner');
+    const traveller = await registerUser('UPI Traveller');
+    await prisma.user.update({ where: { id: owner.userId }, data: { role: 'ADMIN' } });
+    env.MANUAL_PAYOUT_OWNER_ID = owner.userId;
+    const ownerToken = jwt.sign({ id: owner.userId, role: 'ADMIN' }, env.JWT_SECRET);
+    const originalUpi = 'organizer@bank';
+    const updateUpi = (token: string, upiId: string) =>
+      request(app).put('/api/v1/payouts/upi-settings').set(auth(token)).send({ upiId });
+    expect((await updateUpi(organizer.token, 'invalid')).status).toBe(400);
+    const createTrip = (name: string) => request(app).post('/api/v1/trips').set(auth(organizer.token)).send({
+      name,
+      cities: ['Rishikesh', 'Auli'],
+      startDate: new Date(Date.now() + 30 * 864e5).toISOString(),
+      endDate: new Date(Date.now() + 33 * 864e5).toISOString(),
+      budget: 2000,
+      totalSeats: 5,
+      meetingPoint: 'Rishikesh Bus Stand',
+      organizerAgreement: TEST_ORGANIZER_AGREEMENT,
+      payoutUpiId: 'attempted-override@bank',
+    });
+    const previousEnv = env.NODE_ENV;
+    env.NODE_ENV = 'production';
+    try {
+      expect((await createTrip('Setup Required')).status).toBe(409);
+    } finally {
+      env.NODE_ENV = previousEnv;
+    }
+    expect((await updateUpi(organizer.token, originalUpi)).status).toBe(200);
+    const created = await createTrip('Manual Payout Trip');
+    expect(created.status).toBe(201);
+    const trip = created.body.data as { id: string };
+    expect(JSON.stringify(created.body)).not.toContain(originalUpi);
+    const nextTrip = await createTrip('Second Manual Payout Trip');
+    expect(nextTrip.status).toBe(201);
+    expect((await prisma.trip.findUniqueOrThrow({ where: { id: nextTrip.body.data.id } })).payoutUpiId).toBe(originalUpi);
+    const travellerSettings = await request(app).get('/api/v1/payouts/upi-settings').set(auth(traveller.token));
+    expect(travellerSettings.body.data.upiId).toBeNull();
+    const publicTrip = await request(app).get(`/api/v1/trips/${trip.id}`);
+    expect(JSON.stringify(publicTrip.body)).not.toContain(originalUpi);
+
+    const booked = await request(app)
+      .post('/api/v1/interactions/join-request')
+      .set(auth(traveller.token))
+      .send({ tripId: trip.id, acceptedTerms: true, travellerDetails: travellers(1) });
+    expect(booked.status).toBe(201);
+    const joinRequestId = booked.body.data.id as string;
+    const orderId = `order_manual_${runId}`;
+    const paymentId = `pay_manual_${runId}`;
+    mockOrderCreate.mockResolvedValueOnce({ id: orderId });
+    const init = await request(app)
+      .post('/api/v1/trip-payments/initiate')
+      .set(auth(traveller.token))
+      .send({ joinRequestId, idempotencyKey: `manual-${runId}` });
+    expect(init.status).toBe(200);
+    expect(mockOrderCreate).toHaveBeenLastCalledWith(expect.objectContaining({ amount: 200000, currency: 'INR' }));
+    expect(mockOrderCreate.mock.calls.at(-1)?.[0]).not.toHaveProperty('transfers');
+    expect((await updateUpi(organizer.token, 'future@bank')).status).toBe(200);
+
+    const capture = (amount: number) => {
+      const body = JSON.stringify({
+        event: 'payment.captured',
+        payload: { payment: { entity: { id: paymentId, order_id: orderId, amount, currency: 'INR' } } },
+      });
+      return request(app)
+        .post('/api/v1/trip-payments/webhook')
+        .set('x-razorpay-signature', crypto.createHmac('sha256', webhookSecret).update(body).digest('hex'))
+        .set('Content-Type', 'application/json')
+        .send(body);
+    };
+    await capture(100);
+    expect((await prisma.joinRequest.findUniqueOrThrow({ where: { id: joinRequestId } })).status).toBe('PAYMENT_PENDING');
+    expect((await capture(200000)).status).toBe(200);
+    expect((await capture(200000)).status).toBe(200);
+
+    const pass = await request(app).get(`/api/v1/trips/${trip.id}/my-booking`).set(auth(traveller.token));
+    expect(pass.body.data.status).toBe('PAYMENT_COMPLETED');
+    const chatRoomId = pass.body.data.chatRoomId;
+    expect(chatRoomId).toBeTruthy();
+    expect(await prisma.chatRoomMember.count({ where: { chatRoomId, userId: traveller.userId } })).toBe(1);
+    expect(await prisma.notification.count({
+      where: { userId: organizer.userId, joinRequestId, category: 'PAYMENT_SUCCESS' },
+    })).toBe(1);
+
+    const inbox = (token: string) => request(app).get('/api/v1/notifications').set(auth(token));
+    const [travellerInbox, organizerInbox] = await Promise.all([inbox(traveller.token), inbox(organizer.token)]);
+    expect(travellerInbox.status).toBe(200);
+    expect(organizerInbox.status).toBe(200);
+    const receipts = travellerInbox.body.data.filter((notice: { title: string }) => notice.title.startsWith('Payment verified'));
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0].content).toContain(pass.body.data.bookingReferenceToken);
+    expect(receipts[0].content).toContain('enter the trip group chat now');
+    expect(organizerInbox.body.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        joinRequestId,
+        content: expect.stringContaining('share to your trip UPI ID'),
+      }),
+    ]));
+
+    const payoutQueue = (token: string) => request(app).get('/api/v1/payouts/manual').set(auth(token));
+    expect((await payoutQueue(traveller.token)).body.data.items).toEqual([]);
+    const queue = await payoutQueue(ownerToken);
+    expect(queue.body.data.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ amount: '1900.00', upiId: originalUpi, paymentId, sent: false }),
+    ]));
+    const payoutId = queue.body.data.items.find((item: { paymentId: string }) => item.paymentId === paymentId).id;
+    const act = (token: string, action: string, reference?: string) =>
+      request(app).post(`/api/v1/payouts/manual/${payoutId}`).set(auth(token)).send({ action, reference });
+    const allocate = () => request(app)
+      .post(`/api/v1/trips/${trip.id}/approve-and-allocate`).set(auth(organizer.token))
+      .send({
+        joinRequestId,
+        verificationToken: pass.body.data.bookingReferenceToken,
+        allocations: [{ dayNumber: 1, checkpointName: 'Rishikesh', hotelName: 'Ganga View', roomNumber: '12', vehicleNumber: 'UK-07-TA-1234', seatNumber: '5' }],
+      });
+
+    expect((await allocate()).status).toBe(409);
+    expect((await act(organizer.token, 'claim')).status).toBe(403);
+    expect((await act(ownerToken, 'claim')).status).toBe(200);
+    expect((await act(ownerToken, 'claim')).status).toBe(409);
+    expect((await request(app).post(`/api/v1/trips/${trip.id}/cancel-booking`).set(auth(traveller.token))).status).toBe(502);
+    const reference = `UPI-${runId}`;
+    expect((await act(ownerToken, 'sent', reference)).status).toBe(200);
+    expect((await act(ownerToken, 'sent', reference)).status).toBe(200);
+    expect((await act(traveller.token, 'received')).status).toBe(409);
+    expect((await allocate()).status).toBe(409);
+    expect((await act(organizer.token, 'received')).status).toBe(200);
+    expect((await allocate()).status).toBe(200);
+    const sentAlert = await prisma.notification.findFirst({
+      where: { userId: organizer.userId, joinRequestId, title: 'UPI payout sent' },
+    });
+    expect(sentAlert?.content).toContain(reference);
+    expect(mockTransfer).not.toHaveBeenCalledWith(paymentId, expect.anything());
+    expect((await prisma.trip.findUniqueOrThrow({ where: { id: trip.id } })).availableSeats).toBe(4);
+
+    mockRefund.mockResolvedValueOnce({ id: `rfnd_manual_${runId}` });
+    const cancelled = await request(app).post(`/api/v1/trips/${trip.id}/cancel-booking`).set(auth(traveller.token));
+    expect(cancelled.status).toBe(200);
+    expect(await prisma.chatRoomMember.count({ where: { chatRoomId, userId: traveller.userId } })).toBe(0);
+    const afterRefund = await payoutQueue(ownerToken);
+    expect(afterRefund.body.data.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: payoutId, sent: true, reconciliationAmount: '1900.00' }),
+    ]));
+  }, 120_000);
 });

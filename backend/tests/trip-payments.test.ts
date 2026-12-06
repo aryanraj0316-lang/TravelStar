@@ -159,12 +159,12 @@ describe('Trip Payments & pay-first booking flow (CONVENTIONS.md §3, REMEDIATIO
       await prisma.notification.count({ where: { userId: organizer.userId, tripId: paidTripId, joinRequestId: reqRes.body.data.id } }),
     ).toBe(0);
 
-    // The order preview carries the 4.5% / 95.5% split.
+    // The order preview carries the 5% / 95% split.
     const order = await request(app).get(`/api/v1/trip-payments/order/${reqRes.body.data.id}`).set(auth(traveler.token));
     expect(order.status).toBe(200);
     expect(order.body.data.amount).toBe('1500');
-    expect(order.body.data.platformFee).toBe('67.5');
-    expect(order.body.data.organizerAmount).toBe('1432.5');
+    expect(order.body.data.platformFee).toBe('75');
+    expect(order.body.data.organizerAmount).toBe('1425');
     expect(order.body.data.verificationToken).toBeNull();
 
     // Withdraw so this test does not hold anything for the others.
@@ -242,8 +242,8 @@ describe('Trip Payments & pay-first booking flow (CONVENTIONS.md §3, REMEDIATIO
     expect(order?.status).toBe('CAPTURED');
     expect(order?.gateway).toBe('WALLET');
     expect(order?.verificationToken).toBe(res.body.data.verificationToken);
-    expect(Number(order?.platformFee)).toBe(67.5);
-    expect(Number(order?.organizerAmount)).toBe(1432.5);
+    expect(Number(order?.platformFee)).toBe(75);
+    expect(Number(order?.organizerAmount)).toBe(1425);
   });
 
   it('7. End-to-end: book → pay → organizer verifies the token and allocates → member, Trip Pass, group chat', async () => {
@@ -350,7 +350,7 @@ describe('Trip Payments & pay-first booking flow (CONVENTIONS.md §3, REMEDIATIO
     const summaries = await request(app).get('/api/v1/trips/mine/payment-summaries').set(auth(organizer.token));
     const paidSummary = summaries.body.data.find((s: { tripId: string }) => s.tripId === paidTripId);
     expect(Number(paidSummary.collected)).toBeGreaterThanOrEqual(1500);
-    expect(Number(paidSummary.organizerShare)).toBeGreaterThanOrEqual(1432.5);
+    expect(Number(paidSummary.organizerShare)).toBeGreaterThanOrEqual(1425);
   }, 120_000);
 
   it('8. Receipts on both sides carry the token and the fee split', async () => {
@@ -372,19 +372,19 @@ describe('Trip Payments & pay-first booking flow (CONVENTIONS.md §3, REMEDIATIO
     );
     expect(Number(mine.amount)).toBe(1500);
     expect(mine.verificationToken).toBe(paid.body.data.verificationToken);
-    expect(Number(mine.platformFee)).toBe(67.5);
+    expect(Number(mine.platformFee)).toBe(75);
     expect(mine.counterpartyRole).toBe('Organizer');
 
     const organizerReceipts = await request(app).get('/api/v1/trip-payments/receipts').set(auth(organizer.token));
     const received = organizerReceipts.body.data.find(
       (r: { direction: string; counterpartyName: string }) => r.direction === 'RECEIVED' && r.counterpartyName === 'Direct Payer',
     );
-    expect(Number(received.organizerAmount)).toBe(1432.5);
+    expect(Number(received.organizerAmount)).toBe(1425);
 
-    // Cancel (trip is 20 days out → 95.5% back) so the seat is free again.
+    // Cancel (trip is 20 days out → 95% back) so the seat is free again.
     const cancelled = await request(app).post(`/api/v1/trips/${paidTripId}/cancel-booking`).set(auth(traveler.token));
     expect(cancelled.status).toBe(200);
-    expect(cancelled.body.data.refundAmount).toBe('1432.50');
+    expect(cancelled.body.data.refundAmount).toBe('1425.00');
   }, 120_000);
 
   it('5. Signature mismatch on verify endpoint returns 400 INVALID_SIGNATURE', async () => {

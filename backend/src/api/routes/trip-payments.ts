@@ -6,6 +6,7 @@ import { env } from '../../config/env';
 import { logger } from '../../lib/logger';
 import {
   isRazorpayConfigured,
+  razorpayClient,
   getOrCreatePaymentOrder,
   verifyRazorpaySignature,
   verifyWebhookSignature,
@@ -180,11 +181,21 @@ router.post('/initiate', async (req: Request, res: Response) => {
     });
   }
 
-  if (!isRazorpayConfigured()) {
+  if (!joinRequest.trip.payoutUpiId && env.NODE_ENV === 'production') {
+    return res.status(409).json({ ok: false, error: { code: 'INVALID_STATUS', message: 'The organizer needs to add a payout UPI ID before this trip can accept payments.' } });
+  }
+
+  if (!isRazorpayConfigured() || (env.NODE_ENV === 'production' && (!env.RAZORPAY_WEBHOOK_SECRET || !env.MANUAL_PAYOUT_OWNER_ID))) {
     return res.status(503).json({
       ok: false,
       error: { code: 'SERVICE_UNAVAILABLE', message: 'Razorpay gateway is not configured' },
     });
+  }
+
+  if (env.NODE_ENV === 'production') {
+    const ownerId = env.MANUAL_PAYOUT_OWNER_ID;
+    const owner = ownerId && await prisma.user.findFirst({ where: { id: ownerId, role: 'ADMIN' }, select: { id: true } });
+    if (!owner) return res.status(503).json({ ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Organizer payouts are unavailable.' } });
   }
 
   try {
@@ -193,6 +204,7 @@ router.post('/initiate', async (req: Request, res: Response) => {
       userId,
       amount,
       idempotencyKey,
+      payoutUpiId: joinRequest.trip.payoutUpiId,
     });
 
     return res.status(200).json({
@@ -234,6 +246,18 @@ router.post('/verify', async (req: Request, res: Response) => {
       ok: false,
       error: { code: 'INVALID_SIGNATURE', message: 'Razorpay signature verification failed' },
     });
+  }
+
+  if (env.NODE_ENV !== 'test') {
+    const order = await prisma.tripPaymentOrder.findUnique({ where: { razorpayOrderId } });
+    if (!order || order.userId !== requireUserId(req)) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Payment order not found.' } });
+    }
+    const payment = await razorpayClient().payments.fetch(razorpayPaymentId);
+    if (payment.status !== 'captured' || payment.order_id !== razorpayOrderId ||
+        payment.currency !== 'INR' || Number(payment.amount) !== Math.round(Number(order.amount) * 100)) {
+      return res.status(409).json({ ok: false, error: { code: 'INVALID_STATUS', message: 'Waiting for Razorpay to confirm payment capture.' } });
+    }
   }
 
   const result = await captureAndHoldSeat({
@@ -452,12 +476,17 @@ router.post('/webhook', async (req: Request, res: Response) => {
     const rzpOrderId = paymentEntity.order_id;
     const rzpPaymentId = paymentEntity.id;
     if (rzpOrderId && rzpPaymentId) {
-      await captureAndHoldSeat({
+      const order = await prisma.tripPaymentOrder.findUnique({ where: { razorpayOrderId: rzpOrderId } });
+      if (!order || paymentEntity.currency !== 'INR' || paymentEntity.amount !== Math.round(Number(order.amount) * 100)) {
+        return res.status(200).json({ ok: true });
+      }
+      const outcome = await captureAndHoldSeat({
         razorpayOrderId: rzpOrderId,
         razorpayPaymentId: rzpPaymentId,
         signatureVerified: true,
         io: req.app.get('socketio'),
       });
+      if (!outcome.ok && outcome.reason === 'BUSY') return res.sendStatus(503);
     }
   } else if ((event === 'refund.processed' || event === 'refund.failed') && req.body?.payload?.refund?.entity) {
     // Razorpay's final word on a refund we requested.

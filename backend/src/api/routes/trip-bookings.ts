@@ -1,5 +1,4 @@
 import { Router, Request, Response } from 'express';
-import { transferForOrder } from '../../services/organizer-payouts';
 import { formatTravellerDetails, parseStoredTravellerDetails } from '../../lib/traveller-details';
 import { z } from 'zod';
 import prisma from '../../services/db';
@@ -104,6 +103,7 @@ router.get('/:tripId/pending-allocations', async (req, res) => {
         // (also in the organizer's payment notification). Null for free trips.
         verificationToken: r.paymentOrder?.verificationToken ?? null,
         requiresToken: !!r.paymentOrder?.verificationToken,
+        awaitingPayoutReceipt: !!r.paymentOrder?.payoutUpiId && !r.paymentOrder.payoutReceivedAt,
         tokenVerified: !!r.paymentOrder?.isVerifiedByOrganizer || r.status === 'ALLOCATION_PENDING',
         amountPaid: r.paymentOrder?.status === 'CAPTURED' ? r.paymentOrder.amount.toString() : null,
         organizerAmount: r.paymentOrder?.organizerAmount?.toString() ?? null,
@@ -139,6 +139,9 @@ router.post('/:tripId/verify-token', async (req, res) => {
   const order = jr.paymentOrder;
   if (!order?.verificationToken || order.status !== 'CAPTURED') {
     return fail(res, 409, 'NOT_PAID', 'This booking has no captured payment to verify.');
+  }
+  if (order.payoutUpiId && !order.payoutReceivedAt) {
+    return fail(res, 409, 'INVALID_STATUS', 'Confirm receipt of your UPI payout in Payouts before verifying this booking.');
   }
   if (normalizeToken(body.data.verificationToken) !== order.verificationToken) {
     return fail(res, 422, 'TOKEN_MISMATCH', 'That token does not match this booking.');
@@ -186,8 +189,8 @@ const allocateSchema = z.object({
 
 // ── POST /trips/:tripId/approve-and-allocate ──────────────────────────────
 // Confirms a booking: checks the payment token, writes every per-stop
-// allocation, makes the traveller a member and only then adds them to the
-// group chat, announces them there and sends them their Trip Pass.
+// allocation, makes the traveller a trip member and sends their Trip Pass.
+// Travellers who already paid have group chat access from capture.
 router.post('/:tripId/approve-and-allocate', async (req, res) => {
   const trip = await organizerTrip(req, res);
   if (!trip) return;
@@ -203,12 +206,15 @@ router.post('/:tripId/approve-and-allocate', async (req, res) => {
     if (!jr || jr.tripId !== trip.id) return fail(res, 404, 'NOT_FOUND', 'Booking not found on this trip.');
 
     const order = jr.paymentOrder;
-    const isPaid = amountForRequest(jr, jr.trip.budget).gt(0);
+    const isPaid = order?.status === 'CAPTURED' || amountForRequest(jr, jr.trip.budget).gt(0);
 
     if (isPaid) {
       // Never allocate a paid seat without a captured payment and its token.
       if (!order || order.status !== 'CAPTURED' || !order.verificationToken) {
         return fail(res, 409, 'NOT_PAID', 'This booking has not been paid.');
+      }
+      if (order.payoutUpiId && !order.payoutReceivedAt) {
+        return fail(res, 409, 'INVALID_STATUS', 'Confirm receipt of your UPI payout in Payouts before allocating this booking.');
       }
       if (!verificationToken || normalizeToken(verificationToken) !== order.verificationToken) {
         return fail(res, 422, 'TOKEN_MISMATCH', 'The verification token does not match this booking.');
@@ -254,15 +260,9 @@ router.post('/:tripId/approve-and-allocate', async (req, res) => {
         : fail(res, 409, 'INVALID_STATUS', 'This booking is not awaiting allocation (it may have been cancelled).');
     }
 
-    // Confirmed: send the organizer's share to their bank (held until the
-    // trip starts). Never blocks the confirmation.
-    if (order && isPaid) {
-      await transferForOrder(order.id).catch((err) => logger.warn('[TripBookings] Payout transfer failed (non-fatal):', err));
-    }
-
     const io = req.app.get('socketio');
     const chatRoomId = admitted.chatRoomId;
-    if (chatRoomId) {
+    if (chatRoomId && order?.gateway !== 'RAZORPAY' && !order?.payoutUpiId) {
       await announceMemberJoined({ chatRoomId, userId: jr.userId, tripId: trip.id, io }).catch((err) =>
         logger.warn('[TripBookings] Join announcement failed (non-fatal):', err),
       );
@@ -355,6 +355,13 @@ router.get('/:tripId/my-booking', async (req, res) => {
 
     const order = jr.paymentOrder;
     const captured = order?.status === 'CAPTURED' ? order : null;
+    const room = jr.trip.chatRoom;
+    const chatMembership = room && (
+      jr.status === 'CONFIRMED' || ((jr.status === 'PAYMENT_COMPLETED' || jr.status === 'ALLOCATION_PENDING') && captured)
+    ) ? await prisma.chatRoomMember.findUnique({
+      where: { chatRoomId_userId: { chatRoomId: room.id, userId } },
+      select: { chatRoomId: true },
+    }) : null;
     const quote = computeRefundQuote({
       amountPaid: captured?.amount ?? 0,
       platformFee: captured?.platformFee ?? null,
@@ -402,8 +409,7 @@ router.get('/:tripId/my-booking', async (req, res) => {
           assemblyTime: a.assemblyTime,
           notes: a.notes,
         })),
-        // Group chat only unlocks once confirmed.
-        chatRoomId: jr.status === 'CONFIRMED' ? (jr.trip.chatRoom?.id ?? null) : null,
+        chatRoomId: chatMembership?.chatRoomId ?? null,
         cancellation: {
           tier: quote.tier,
           refundPercent: quote.refundPercent,

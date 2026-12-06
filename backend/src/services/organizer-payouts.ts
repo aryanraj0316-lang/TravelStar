@@ -3,9 +3,9 @@
 // Each organizer links their bank account once. That creates a Razorpay
 // "linked account" for them. When a booking on their trip is confirmed
 // (the organizer verifies the token and allocates the seat), their share of
-// the payment (95.5%) is transferred from the payment to that linked
+// the payment (95%) is transferred from the payment to that linked
 // account, held until the trip starts, and then released by Razorpay to
-// their bank automatically. The platform keeps its 4.5% fee.
+// their bank automatically. The platform keeps its 5% fee.
 //
 // Holding until the trip starts means a cancellation refund before then can
 // still be taken back from the organizer's share (reverseForRefund).
@@ -259,7 +259,7 @@ export async function sweepAwaitingPayouts(organizerId: string): Promise<void> {
 /**
  * Before refunding a traveller, takes the refund back out of the
  * organizer's share, so the platform does not pay it from its own fee. The
- * platform's 4.5% is never part of the transfer, so at most the
+ * platform's 5% is never part of the transfer, so at most the
  * transferred amount is reversed. A payout that never left (awaiting a bank)
  * is simply reduced.
  */
