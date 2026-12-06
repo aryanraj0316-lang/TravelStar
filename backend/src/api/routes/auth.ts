@@ -27,6 +27,7 @@ import { sendEmail, isEmailConfigured } from '../../services/email';
 import { closeBookingsBeforeAccountDeletion } from '../../services/trip-cancellation';
 import crypto from 'node:crypto';
 import { createAvatarUploadUrl, getMissingObjectStorageVars, ObjectStorageNotConfiguredError } from '../../lib/object-storage';
+import { issuePortalAdminToken } from '../../services/admin-portal-session';
 
 const router = Router();
 
@@ -233,6 +234,27 @@ router.post('/register', async (req, res) => {
 const loginSchema = z.object({
   phoneNumber: z.string().min(1).max(30),
   password: z.string().min(1).max(200),
+  portal: z.literal('admin').optional(),
+});
+
+const adminPortalLogin = z.object({
+  username: z.string().trim().min(1).max(64).toLowerCase(),
+  password: z.string().min(1).max(200),
+});
+
+router.post('/admin-portal/login', async (req, res) => {
+  const parsed = adminPortalLogin.safeParse(req.body);
+  const username = env.ADMIN_PORTAL_USERNAME;
+  const hash = env.ADMIN_PORTAL_PASSWORD_HASH;
+  if (!username || !hash) return res.status(503).json({ ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Admin sign-in has not been configured.' } });
+  const key = 'admin-portal:' + (req.ip ?? 'unknown');
+  if (await isLockedOut(key)) return res.status(429).json({ ok: false, error: { code: 'ACCOUNT_LOCKED', message: 'Too many sign-in attempts. Try again in 15 minutes.' } });
+  if (!parsed.success || !(await verifyPassword(hash, parsed.data.password)) || parsed.data.username !== username) {
+    await recordFailure(key);
+    return res.status(401).json({ ok: false, error: { code: 'INVALID_CREDENTIALS', message: 'Incorrect admin username or password.' } });
+  }
+  await recordSuccess(key);
+  return res.set('Cache-Control', 'no-store').json({ ok: true, data: { token: issuePortalAdminToken() } });
 });
 
 router.post('/login', async (req, res) => {
@@ -280,12 +302,20 @@ router.post('/login', async (req, res) => {
 
     await recordSuccess(phoneNumber);
 
+    const adminPortal = parsed.data.portal === 'admin';
+    if (adminPortal && (env.NODE_ENV === 'production' || user.role !== 'ADMIN' || user.id !== env.MANUAL_PAYOUT_OWNER_ID)) {
+      return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'This account cannot access the admin portal.' } });
+    }
+
     const accessToken = issueAccessToken({
       id: user.id,
       userId: user.id,
       role: user.role,
       email: user.email ?? undefined,
     });
+    if (adminPortal) {
+      return res.set('Cache-Control', 'no-store').json({ ok: true, data: { token: accessToken } });
+    }
     const refreshToken = await issueRefreshToken(user.id, requestMeta(req));
 
     return res.status(200).json({

@@ -236,7 +236,9 @@ function NotificationRow({
                 ? notification.category === 'JOIN_ACCEPTED'
                   ? 'Open Group Chat'
                   : 'Open Chat'
-                : 'View in Bookings'}
+                : notification.category === 'PAYMENT_SUCCESS' && notification.joinRequestId
+                  ? 'View traveller details'
+                  : 'View in Bookings'}
             </Text>
             <ChevronRight size={13} color={config.accentColor} strokeWidth={2.5} />
           </View>

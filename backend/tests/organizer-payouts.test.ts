@@ -135,6 +135,7 @@ afterAll(async () => {
   delete e.MANUAL_PAYOUT_OWNER_ID;
   const users = await prisma.user.findMany({ where: { email: { in: emails } }, select: { id: true } });
   const ids = users.map((u) => u.id);
+  await prisma.adminLog.deleteMany({ where: { adminId: { in: ids } } });
   await prisma.tripPaymentOrder.deleteMany({ where: { userId: { in: ids } } });
   await prisma.trip.deleteMany({ where: { creatorId: { in: ids } } });
   await prisma.user.deleteMany({ where: { id: { in: ids } } });
@@ -369,6 +370,11 @@ describe('manual UPI payouts', () => {
         content: expect.stringContaining('share to your trip UPI ID'),
       }),
     ]));
+    const organizerAlert = organizerInbox.body.data.find((notice: { joinRequestId: string }) => notice.joinRequestId === joinRequestId);
+    expect(organizerAlert.content).toContain(travellers(1)[0]!.fullName);
+    expect(organizerAlert.content).toContain(travellers(1)[0]!.idNumber);
+    expect(organizerAlert.content).toContain(pass.body.data.bookingReferenceToken);
+    expect(receipts[0].content).not.toContain(travellers(1)[0]!.idNumber);
 
     const payoutQueue = (token: string) => request(app).get('/api/v1/payouts/manual').set(auth(token));
     expect((await payoutQueue(traveller.token)).body.data.items).toEqual([]);
@@ -377,6 +383,70 @@ describe('manual UPI payouts', () => {
       expect.objectContaining({ amount: '1900.00', upiId: originalUpi, paymentId, sent: false }),
     ]));
     const payoutId = queue.body.data.items.find((item: { paymentId: string }) => item.paymentId === paymentId).id;
+    const ownerLogin = await prisma.user.findUniqueOrThrow({ where: { id: owner.userId }, select: { phoneNumber: true } });
+    const travellerLogin = await prisma.user.findUniqueOrThrow({ where: { id: traveller.userId }, select: { phoneNumber: true } });
+    const portalLogin = (phoneNumber: string | null) => request(app).post('/api/v1/auth/login')
+      .send({ phoneNumber, password: 'correcthorsebattery', portal: 'admin' });
+    expect((await portalLogin(travellerLogin.phoneNumber)).status).toBe(403);
+    const ownerSession = await portalLogin(ownerLogin.phoneNumber);
+    expect(ownerSession.status).toBe(200);
+    expect(ownerSession.body.data).toEqual({ token: expect.any(String) });
+    const ledger = (token: string, path = '/admin') => request(app).get(`/api/v1/payouts${path}`).set(auth(token));
+    expect((await ledger(traveller.token)).status).toBe(403);
+    const userRecord = `/admin/users/${traveller.userId}`;
+    expect((await ledger(traveller.token, userRecord)).status).toBe(403);
+    const management = await ledger(ownerToken, '/admin/management');
+    expect(management.body.data).toMatchObject({ users: expect.any(Number), activeTrips: expect.any(Number), openReports: expect.any(Number) });
+    expect(management.body.data.bookings).toBeGreaterThan(0);
+    expect(management.body.data.recentBookings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: joinRequestId, travellerName: expect.any(String), status: 'PAYMENT_COMPLETED' }),
+    ]));
+    const profile = await ledger(ownerToken, userRecord);
+    expect(profile.body.data.fields).toMatchObject({ id: traveller.userId, _count: expect.objectContaining({ tripPaymentOrders: 1 }) });
+    expect(profile.body.data.fields).not.toHaveProperty('passwordHash');
+    expect(await prisma.adminLog.count({ where: { adminId: owner.userId, action: `USER_RECORD_VIEW:${traveller.userId}` } })).toBe(1);
+    const activity = await ledger(ownerToken, `${userRecord}?section=activity`);
+    expect(activity.body.data.items).toEqual(expect.arrayContaining([expect.objectContaining({ source: 'payments', event: 'captured' })]));
+    const userPayments = await ledger(ownerToken, `${userRecord}?section=payments`);
+    expect(userPayments.body.data.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: payoutId })]));
+    expect((await ledger(organizer.token, '/admin/directory?section=users')).status).toBe(403);
+    const adminLedger = await ledger(ownerSession.body.data.token, '/admin?filter=OPEN_PAYOUTS&search=Manual');
+    expect(adminLedger.headers['cache-control']).toBe('no-store');
+    const adminOrder = adminLedger.body.data.items.find((item: { id: string }) => item.id === payoutId);
+    expect(adminOrder).toMatchObject({ paymentMode: 'TEST', amount: '2000.00', organizerShare: '1900.00' });
+    expect(adminOrder.settlement).toMatchObject({ canRecord: false, amount: null });
+    expect(adminOrder.passengers[0]).not.toHaveProperty('idNumber');
+    const unreadPath = '/admin/unread-payments';
+    const seen = (token: string) => request(app).post(`/api/v1/payouts${unreadPath}/seen`)
+      .set(auth(token)).send({ ids: [payoutId] });
+    expect((await ledger(traveller.token, unreadPath)).status).toBe(403);
+    expect((await seen(traveller.token)).status).toBe(403);
+    const unreadBefore = (await ledger(ownerToken, unreadPath)).body.data.count;
+    expect(unreadBefore).toBeGreaterThan(0);
+    const newPayments = () => ledger(ownerToken, '/admin?filter=NEW&search=Manual');
+    expect((await newPayments()).body.data.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: payoutId, unread: true })]));
+    expect((await seen(ownerToken)).status).toBe(200);
+    expect((await seen(ownerToken)).status).toBe(200);
+    expect((await ledger(ownerToken, unreadPath)).body.data.count).toBe(unreadBefore - 1);
+    expect((await newPayments()).body.data.items.some((item: { id: string }) => item.id === payoutId)).toBe(false);
+    for (const [section, id] of [['users', traveller.userId], ['organizers', organizer.userId], ['trips', trip.id]]) {
+      const directory = await ledger(ownerToken, `/admin/directory?section=${section}&search=${id}`);
+      expect(directory.status).toBe(200);
+      expect(directory.body.data.items[0].id).toBe(id);
+      expect(directory.body.data.items[0].fields).not.toHaveProperty('passwordHash');
+    }
+    const guide = await prisma.guideProfile.create({ data: {
+      userId: traveller.userId, licenseNumber: `GUIDE-${runId}`, experienceYears: 5,
+      expertisePlaces: ['Rishikesh'], languagesSpoken: ['Hindi', 'English'],
+      hourlyRate: 500, dailyRate: 2500, availability: { monday: true },
+    } });
+    const guides = await ledger(ownerToken, `/admin/directory?section=guides&search=${guide.id}`);
+    expect(guides.status).toBe(200);
+    expect(guides.body.data.items[0].fields).toMatchObject({ experienceYears: 5, dailyRate: '2500', availability: { monday: true } });
+    expect(guides.body.data.items[0].fields).not.toHaveProperty('licenseNumber');
+    const bankCredit = () => request(app).put(`/api/v1/payouts/admin/${payoutId}/settlement`)
+      .set(auth(ownerToken)).send({ reference: 'TEST-LEDGER', amount: '1950.00', date: '2026-01-01' });
+    expect((await bankCredit()).status).toBe(409);
     const act = (token: string, action: string, reference?: string) =>
       request(app).post(`/api/v1/payouts/manual/${payoutId}`).set(auth(token)).send({ action, reference });
     const allocate = () => request(app)
@@ -388,16 +458,33 @@ describe('manual UPI payouts', () => {
       });
 
     expect((await allocate()).status).toBe(409);
+    const handoff = (token = ownerToken) => request(app).post(`/api/v1/payouts/admin/${payoutId}/upi-handoff`).set(auth(token));
+    expect((await handoff(traveller.token)).status).toBe(403);
     expect((await act(organizer.token, 'claim')).status).toBe(403);
     expect((await act(ownerToken, 'claim')).status).toBe(200);
     expect((await act(ownerToken, 'claim')).status).toBe(409);
+    expect((await handoff()).status).toBe(409);
     expect((await request(app).post(`/api/v1/trips/${trip.id}/cancel-booking`).set(auth(traveller.token))).status).toBe(502);
+    await prisma.tripPaymentOrder.update({ where: { id: payoutId }, data: { paymentMode: 'LIVE' } });
+    expect((await act(ownerToken, 'release')).status).toBe(200);
+    await prisma.user.update({ where: { id: organizer.userId }, data: { organizerUpiId: 'different@bank' } });
+    const prepared = await handoff();
+    expect(prepared.status).toBe(200);
+    expect(prepared.body.data).toMatchObject({ upiId: adminOrder.payout.upiId, amount: '1900.00' });
+    expect((await act(ownerToken, 'claim')).status).toBe(409);
     const reference = `UPI-${runId}`;
     expect((await act(ownerToken, 'sent', reference)).status).toBe(200);
+    expect((await handoff()).status).toBe(409);
     expect((await act(ownerToken, 'sent', reference)).status).toBe(200);
     expect((await act(traveller.token, 'received')).status).toBe(409);
     expect((await allocate()).status).toBe(409);
     expect((await act(organizer.token, 'received')).status).toBe(200);
+    const acknowledged = await ledger(ownerToken, '/admin?filter=RECEIVED');
+    expect(acknowledged.body.data.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: payoutId, payout: expect.objectContaining({ reference, receivedAt: expect.any(String) }) }),
+    ]));
+    expect((await bankCredit()).status).toBe(200);
+    expect((await bankCredit()).status).toBe(409);
     expect((await allocate()).status).toBe(200);
     const sentAlert = await prisma.notification.findFirst({
       where: { userId: organizer.userId, joinRequestId, title: 'UPI payout sent' },

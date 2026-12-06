@@ -10,7 +10,7 @@ import { SafetyPolicyGate } from '@/components/SafetyEntry';
 import '@/global.css';
 import '@/web/web-shell.css';
 
-import { DefaultTheme, ThemeProvider, Stack, type ErrorBoundaryProps, SplashScreen } from 'expo-router';
+import { DefaultTheme, ThemeProvider, Stack, type ErrorBoundaryProps, SplashScreen, usePathname } from 'expo-router';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import { useEffect } from 'react';
@@ -61,6 +61,8 @@ const AppTheme = {
 };
 
 export default function RootLayout() {
+  const pathname = usePathname();
+  const adminPortal = pathname === '/admin' || pathname === '/payment-admin';
   // Client-only: on web this layout also renders during Expo Router's SSR
   // pass, where `window`/AsyncStorage don't exist. A useEffect never runs
   // during SSR (only after hydration in the browser), unlike the previous
@@ -83,8 +85,8 @@ export default function RootLayout() {
         <FeedbackProvider>
           <AppProvider>
             <ThemeProvider value={AppTheme}>
-              <GlobalSosBanner />
-              <OfflineBanner />
+              {adminPortal ? null : <GlobalSosBanner />}
+              {adminPortal ? null : <OfflineBanner />}
               <WebShell>
                 <Stack screenOptions={{ headerShown: false }}>
                   <Stack.Screen name="(tabs)" />
@@ -100,8 +102,8 @@ export default function RootLayout() {
                   over earlier siblings regardless — the home screen showed
                   through for a frame before the splash covered it again.
                   Declared last, it paints last, so the cover never breaks. */}
-              <SafetyPolicyGate />
-              <AnimatedSplashOverlay />
+              {adminPortal ? null : <SafetyPolicyGate />}
+              {adminPortal ? null : <AnimatedSplashOverlay />}
             </ThemeProvider>
           </AppProvider>
         </FeedbackProvider>

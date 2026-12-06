@@ -4485,19 +4485,19 @@ export default function GroupOrganizerScreen() {
                       const toAllocate = TO_ALLOCATE.includes(req.status);
 
                       return (
-                        <TouchableOpacity
-                          key={reqId}
-                          style={[styles.cleanPortalCard, unseen && styles.cleanPortalCardUnread]}
-                          activeOpacity={0.88}
-                          onPress={() => toggleApprovalDetails(reqId)}
-                          accessibilityRole="button"
-                          accessibilityLabel={
-                            toAllocate
-                              ? `Paid booking from ${applicantName}, waiting for allocation, tap for details`
-                              : `Pending request from ${applicantName}, tap for details`
-                          }
-                        >
-                          <View style={styles.cleanCardHeader}>
+                        <View key={reqId} style={[styles.cleanPortalCard, unseen && styles.cleanPortalCardUnread]}>
+                          <TouchableOpacity
+                            style={styles.cleanCardHeader}
+                            activeOpacity={0.88}
+                            onPress={() => toggleApprovalDetails(reqId)}
+                            accessibilityRole="button"
+                            accessibilityState={{ expanded: isExpanded }}
+                            accessibilityLabel={
+                              toAllocate
+                                ? `Paid booking from ${applicantName}, waiting for allocation, tap for details`
+                                : `Pending request from ${applicantName}, tap for details`
+                            }
+                          >
                             <Avatar uri={applicantAvatar} name={applicantName} size={42} />
                             <View style={{ flex: 1, marginLeft: 12 }}>
                               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -4527,7 +4527,7 @@ export default function GroupOrganizerScreen() {
                                 {isExpanded ? 'Hide info' : 'View info'}
                               </Text>
                             </View>
-                          </View>
+                          </TouchableOpacity>
 
                           {applicantMsg ? (
                             <View style={styles.cleanCardMessageBox}>
@@ -4628,7 +4628,7 @@ export default function GroupOrganizerScreen() {
                             </TouchableOpacity>
                           </View>
                           )}
-                        </TouchableOpacity>
+                        </View>
                       );
                     })}
                   </View>
