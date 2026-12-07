@@ -271,7 +271,8 @@ router.post('/login', async (req, res) => {
   }
   const { password } = parsed.data;
 
-  if (await isLockedOut(phoneNumber)) {
+  const loginKey = 'mobile-login:' + (req.ip ?? 'unknown') + ':' + phoneNumber;
+  if (await isLockedOut(loginKey)) {
     return res
       .status(429)
       .json({
@@ -289,7 +290,7 @@ router.post('/login', async (req, res) => {
     // Same response for "no such user" and "wrong password" so the endpoint
     // cannot be used to enumerate which numbers are registered.
     const invalid = async () => {
-      await recordFailure(phoneNumber);
+      await recordFailure(loginKey);
       return res
         .status(401)
         .json({ ok: false, error: { code: 'INVALID_CREDENTIALS', message: 'Incorrect mobile number or password.' } });
@@ -300,7 +301,7 @@ router.post('/login', async (req, res) => {
     const ok = await verifyPassword(user.passwordHash, password);
     if (!ok) return await invalid();
 
-    await recordSuccess(phoneNumber);
+    await recordSuccess(loginKey);
 
     const adminPortal = parsed.data.portal === 'admin';
     if (adminPortal && (env.NODE_ENV === 'production' || user.role !== 'ADMIN' || user.id !== env.MANUAL_PAYOUT_OWNER_ID)) {

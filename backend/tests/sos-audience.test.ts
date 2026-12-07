@@ -360,6 +360,7 @@ describe('SOS', () => {
   it('alerts nearby travellers end to end and says truthfully who was reached', async () => {
     const alerting = await registerAndLogin('e2e-alerting');
     const near = await registerAndLogin('e2e-near');
+    await setLiveLocation(alerting.userId, JAIPUR);
     await setLiveLocation(near.userId, NEAR);
     await request(app)
       .put('/api/v1/auth/profile')
@@ -386,6 +387,19 @@ describe('SOS', () => {
     const forNear = await request(app).get('/api/v1/safety/sos').set('Authorization', `Bearer ${near.token}`);
     expect(forNear.status).toBe(200);
     expect((forNear.body.data as { id: string }[]).map((a) => a.id)).toContain(sos.body.data.id);
+  }, 120_000);
+
+  it('keeps an SOS with an inconsistent location out of the nearby broadcast', async () => {
+    const alerting = await registerAndLogin('inconsistent-alert');
+    await setLiveLocation(alerting.userId, { lat: JAIPUR.lat + 1, lng: JAIPUR.lng });
+    await request(app).put('/api/v1/auth/profile').set('Authorization', `Bearer ${alerting.token}`)
+      .send({ sosAudienceMode: 'NEARBY', sosRadiusKm: 5 });
+    const sos = await request(app).post('/api/v1/safety/sos').set('Authorization', `Bearer ${alerting.token}`)
+      .send({ latitude: JAIPUR.lat, longitude: JAIPUR.lng });
+    expect(sos.status).toBe(201);
+    expect(sos.body.data.reach.nearbyCount).toBe(0);
+    const alert = await prisma.sOSAlert.findUniqueOrThrow({ where: { id: sos.body.data.id } });
+    expect(alert.message).toContain('could not be corroborated');
   }, 120_000);
 
   it('refuses a radius beyond the cap rather than silently widening it', async () => {

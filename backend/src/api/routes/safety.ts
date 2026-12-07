@@ -6,6 +6,7 @@ import { logger } from '../../lib/logger';
 import { requireUserId, isAdmin } from '../../lib/auth-context';
 import { resolveSosAudience, sosAlertAudience, sosAllClearAudience } from '../../services/sos-audience';
 import { sendPushToUsers } from '../../lib/push';
+import { assessSosLocation } from '../../services/sos-reported-location';
 
 const router = Router();
 
@@ -118,7 +119,9 @@ router.post('/sos', sosLimiter, async (req, res) => {
   const { latitude, longitude, message, accuracyMeters, capturedAt, isStale } = parsed.data;
 
   try {
-    const audience = await resolveSosAudience(userId, { lat: latitude, lng: longitude });
+    const location = await assessSosLocation(userId, { lat: latitude, lng: longitude }, isStale);
+    const reportedMessage = message ? `${location.notice} ${message}` : location.notice;
+    const audience = await resolveSosAudience(userId, location.nearbyOrigin);
     const recipients = audience.userIds.filter((uid) => uid !== userId);
 
     const existingAlert = await prisma.sOSAlert.findFirst({
@@ -139,7 +142,7 @@ router.post('/sos', sosLimiter, async (req, res) => {
       : await prisma.sOSAlert.create({
           // The reason is stored, not just broadcast, so it is still there for
           // anyone who opens the app after the alert fired.
-          data: { userId, latitude, longitude, message: message ?? null, audienceUserIds: audience.userIds },
+          data: { userId, latitude, longitude, message: reportedMessage, audienceUserIds: audience.userIds },
         });
 
     const alerting = await prisma.user.findUnique({ where: { id: userId }, include: { profile: true } });
@@ -161,7 +164,7 @@ router.post('/sos', sosLimiter, async (req, res) => {
       createdAt: newAlert.alertTime.toISOString(),
       timestamp: newAlert.alertTime.toISOString(),
       status: newAlert.status,
-      message: message ?? null,
+      message: newAlert.message,
       chatRoomId: audience.chatRooms[0]?.chatRoomId ?? null,
       tripId: audience.tripIds[0] ?? null,
     };
@@ -178,7 +181,7 @@ router.post('/sos', sosLimiter, async (req, res) => {
         data: {
           chatRoomId: room.chatRoomId,
           senderId: userId,
-          content: message ? `${body} ${message}` : body,
+          content: `${body} ${reportedMessage}`,
           mediaType: 'LOCATION',
           latitude,
           longitude,

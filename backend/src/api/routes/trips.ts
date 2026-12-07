@@ -1961,7 +1961,7 @@ router.get('/:tripId/expenses', async (req, res) => {
         ? `${e.paidBy.profile.firstName} ${e.paidBy.profile.lastName}`.trim()
         : (e.paidBy.email?.split('@')[0] ?? 'Traveller'),
       paidByAvatar: avatarById.get(e.paidById) ?? null,
-      canEdit: e.paidById === userId || me.isOrganizer,
+      canEdit: e.paidById === userId,
       canDelete: e.paidById === userId || me.isOrganizer,
     }));
 
@@ -2030,10 +2030,10 @@ router.post('/:tripId/expenses', async (req, res) => {
     const participantIds = participants.map((p) => p.userId);
 
     const paidById = parsed.data.paidById ?? userId;
-    if (!participantIds.includes(paidById)) {
+    if (paidById !== userId) {
       return res
-        .status(400)
-        .json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'The payer must be on this trip.' } });
+        .status(403)
+        .json({ ok: false, error: { code: 'FORBIDDEN', message: 'Each traveller records expenses they paid for.' } });
     }
 
     const amountPaise = rupeesToPaise(parsed.data.amount);
@@ -2085,27 +2085,27 @@ router.patch('/:tripId/expenses/:expenseId', async (req, res) => {
     if (!access.ok) {
       return res.status(access.status).json({ ok: false, error: { code: access.code, message: access.message } });
     }
-    const { participants, me } = access;
+    const { participants } = access;
     const participantIds = participants.map((p) => p.userId);
 
     const expense = await prisma.tripExpense.findUnique({ where: { id: expenseId }, include: { shares: true } });
     if (!expense || expense.tripId !== tripId) {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Expense not found' } });
     }
-    if (expense.paidById !== userId && !me.isOrganizer) {
+    if (expense.paidById !== userId) {
       return res.status(403).json({
         ok: false,
-        error: { code: 'FORBIDDEN', message: 'Only the person who paid or the organizer can edit this.' },
+        error: { code: 'FORBIDDEN', message: 'Only the person who paid can edit this expense.' },
       });
     }
 
     const nextAmount = parsed.data.amount ?? Number(expense.amount);
     const nextSplitMode = parsed.data.splitMode ?? expense.splitMode;
     const nextPaidById = parsed.data.paidById ?? expense.paidById;
-    if (!participantIds.includes(nextPaidById)) {
+    if (nextPaidById !== userId) {
       return res
-        .status(400)
-        .json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'The payer must be on this trip.' } });
+        .status(403)
+        .json({ ok: false, error: { code: 'FORBIDDEN', message: 'An expense cannot be assigned to another payer.' } });
     }
 
     const nextShares =

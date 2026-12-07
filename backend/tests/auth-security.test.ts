@@ -56,6 +56,19 @@ it('uses a separate owner credential and limits its session to the admin portal'
   }
 });
 
+it('isolates a login cooldown to the source and phone number pair', async () => {
+  const phoneNumber = uniqueTestPhone();
+  const password = 'correcthorsebattery';
+  const registered = await request(app).post('/api/v1/auth/register')
+    .send({ termsAccepted: true, name: 'Login cooldown', email: uniqueEmail('cooldown'), phoneNumber, password });
+  expect(registered.status).toBe(201);
+  const login = (source: string, candidate: string) => request(app).post('/api/v1/auth/login')
+    .set('X-Forwarded-For', source).send({ phoneNumber, password: candidate });
+  for (let i = 0; i < 5; i += 1) expect((await login('192.0.2.10', 'incorrect-password')).status).toBe(401);
+  expect((await login('192.0.2.10', password)).status).toBe(429);
+  expect((await login('192.0.2.11', password)).status).toBe(200);
+});
+
 describe('POST /api/v1/auth/register', () => {
   const email = uniqueEmail('register');
   const password = 'correcthorsebattery';
