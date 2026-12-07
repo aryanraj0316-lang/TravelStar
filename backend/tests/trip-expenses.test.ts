@@ -70,6 +70,20 @@ describe('Trip expenses (§8.12)', () => {
     expect(orgBalance.net).toBe('400.00');
   }, T);
 
+  it('prevents members from recording or reassigning an expense to another payer', async () => {
+    const organizer = await registerAndLogin('payer-org');
+    const joiner = await registerAndLogin('payer-joiner');
+    const tripId = await createTrip(organizer.token, `Expense payer ${runId}`);
+    await bookAsMember(tripId, joiner.token);
+    const url = `/api/v1/trips/${tripId}/expenses`;
+    const headers = { Authorization: `Bearer ${joiner.token}` };
+    const draft = { description: 'Fuel', amount: 100 };
+    expect((await request(app).post(url).set(headers).send({ ...draft, paidById: organizer.userId })).status).toBe(403);
+    const own = await request(app).post(url).set(headers).send(draft);
+    expect(own.status).toBe(201);
+    expect((await request(app).patch(`${url}/${own.body.data.id}`).set(headers).send({ paidById: organizer.userId })).status).toBe(403);
+  }, T);
+
   it('enforces trip membership and delete ownership', async () => {
     const organizer = await registerAndLogin('own-org');
     const stranger = await registerAndLogin('own-stranger');

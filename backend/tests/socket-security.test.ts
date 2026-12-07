@@ -174,6 +174,28 @@ describe('Room join authorization (docs/REMEDIATION.md §3.2)', () => {
     socket.disconnect();
   });
 
+  it('throttles sending in a room across connections from one account', async () => {
+    const sender = await registerUser('chat-throttle');
+    await prisma.chatRoomMember.create({ data: { chatRoomId, userId: sender.id } });
+    const first = await connectClient(sender.token);
+    const second = await connectClient(sender.token);
+    try {
+      expect(await new Promise<boolean>((resolve) => first.emit('joinRoom', chatRoomId, resolve))).toBe(true);
+      for (let i = 0; i < 12; i += 1) {
+        const received = waitForEvent(first, 'messageReceived');
+        first.emit('sendMessage', { chatRoomId, content: `Fixture message ${i}` });
+        await received;
+      }
+      const throttled = waitForEvent<{ message: string }>(second, 'sendMessageError');
+      second.emit('sendMessage', { chatRoomId, content: 'Rate limited message' });
+      expect((await throttled).message).toMatch(/too quickly/i);
+      expect(await prisma.message.count({ where: { chatRoomId, senderId: sender.id } })).toBe(12);
+    } finally {
+      first.disconnect();
+      second.disconnect();
+    }
+  }, 20000);
+
   it('lets an actual member join and send a message, with the server deriving the sender identity', async () => {
     const socket = await connectClient(member.token);
 

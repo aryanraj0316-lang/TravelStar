@@ -13,6 +13,7 @@ import { env } from './config/env';
 import { socketAuthMiddleware, getSocketUserId } from './lib/socket-auth';
 import { resolveSosAudience, sosAllClearAudience } from './services/sos-audience';
 import { notifyTripEnquiry } from './services/trip-enquiry-notifications';
+import { assessSosLocation } from './services/sos-reported-location';
 
 /**
  * Live socket count per connected user, which is what "online" actually
@@ -61,8 +62,8 @@ export function createSocketServer(httpServer: HttpServer): Server {
   // would silently drop half of every broadcast. REDIS_URL is required for
   // any horizontally scaled deployment (docs/REMEDIATION.md §3.8); a single
   // dev instance runs fine without it.
-  if (env.REDIS_URL) {
-    const pubClient = new Redis(env.REDIS_URL);
+  const pubClient = env.REDIS_URL ? new Redis(env.REDIS_URL) : null;
+  if (pubClient) {
     const subClient = pubClient.duplicate();
     pubClient.on('error', (err) => logger.error('[socket-adapter] Redis pub error:', err));
     subClient.on('error', (err) => logger.error('[socket-adapter] Redis sub error:', err));
@@ -73,6 +74,29 @@ export function createSocketServer(httpServer: HttpServer): Server {
     });
   } else {
     logger.warn('[socket-server] REDIS_URL not set — running single-instance (no cross-instance room fan-out).');
+  }
+
+  const windows = new Map<string, { count: number; expires: number }>();
+  const cleanup = setInterval(() => {
+    for (const [key, window] of windows) if (window.expires <= Date.now()) windows.delete(key);
+  }, 60_000);
+  cleanup.unref();
+  httpServer.once('close', () => clearInterval(cleanup));
+
+  async function acceptEvent(key: string, max: number, windowSeconds: number) {
+    if (pubClient) {
+      const count = await pubClient.eval(
+        "local n = redis.call('INCR', KEYS[1]); if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; return n",
+        1, 'socket-rate:' + key, windowSeconds,
+      );
+      return Number(count) <= max;
+    }
+    const now = Date.now();
+    const previous = windows.get(key);
+    const window = previous && previous.expires > now ? previous : { count: 0, expires: now + windowSeconds * 1000 };
+    window.count += 1;
+    windows.set(key, window);
+    return window.count <= max;
   }
 
   async function emitToUsers(userIds: string[], event: string, payload: unknown) {
@@ -191,12 +215,20 @@ export function createSocketServer(httpServer: HttpServer): Server {
       try {
         // Never accept sender identity from the payload — the socket's own
         // verified identity is the only source of truth.
+        if (!(await acceptEvent('chat:' + userId, 30, 30))) {
+          socket.emit('sendMessageError', { message: 'You are sending messages too quickly. Try again shortly.' });
+          return;
+        }
         const resolved = await resolveChatRoomMembership(chatRoomId, userId);
         if (!resolved) {
           socket.emit('sendMessageError', { message: 'You are not a member of this chat room.' });
           return;
         }
         const effectiveChatRoomId = resolved.chatRoomId;
+        if (!(await acceptEvent(`chat-room:${userId}:${effectiveChatRoomId}`, 12, 15))) {
+          socket.emit('sendMessageError', { message: 'You are sending messages to this chat too quickly. Try again shortly.' });
+          return;
+        }
         await assertCanPost(userId);
         await assertRoomContact(effectiveChatRoomId, userId);
         if ((mediaType === 'IMAGE' && !mediaUrl) || (mediaUrl && (mediaType !== 'IMAGE' || !await canSendAttachment(mediaUrl, userId, effectiveChatRoomId)))) {
@@ -399,10 +431,9 @@ export function createSocketServer(httpServer: HttpServer): Server {
     });
 
     const sosSchema = z.object({
-      userName: z.string().optional(),
-      latitude: z.number(),
-      longitude: z.number(),
-      message: z.string().nullable().optional(),
+      latitude: z.number().min(-90).max(90),
+      longitude: z.number().min(-180).max(180),
+      message: z.string().trim().max(500).nullable().optional(),
     });
 
     // Trigger SOS — persist to DB and notify only the scoped audience (see
@@ -410,25 +441,29 @@ export function createSocketServer(httpServer: HttpServer): Server {
     socket.on('triggerSOS', async (raw: unknown) => {
       const parsed = sosSchema.safeParse(raw);
       if (!parsed.success) return;
-      const { userName, latitude, longitude, message } = parsed.data;
+      const { latitude, longitude, message } = parsed.data;
 
       try {
-        const audience = await resolveSosAudience(userId, { lat: latitude, lng: longitude });
+        if (!(await acceptEvent('sos:' + userId, 1, 15).catch(() => true))) return;
+        const location = await assessSosLocation(userId, { lat: latitude, lng: longitude });
+        const reportedMessage = message ? `${location.notice} ${message}` : location.notice;
+        const audience = await resolveSosAudience(userId, location.nearbyOrigin);
+        const profile = await prisma.profile.findUnique({ where: { userId }, select: { firstName: true, lastName: true } });
         // Saved with the alert: it decides who sees it in the Home/Chat
         // banner later and who gets its all-clear.
         const dbAlert = await prisma.sOSAlert.create({
-          data: { userId, latitude, longitude, message: message ?? null, audienceUserIds: audience.userIds },
+          data: { userId, latitude, longitude, message: reportedMessage, audienceUserIds: audience.userIds },
         });
 
         const alert = {
           id: dbAlert.id,
           userId,
-          userName: userName || `User ${userId.slice(0, 8)}`,
+          userName: [profile?.firstName, profile?.lastName].filter(Boolean).join(' ') || 'Traveller',
           latitude,
           longitude,
           timestamp: new Date().toLocaleTimeString(),
           status: 'ACTIVE',
-          message: message ?? null,
+          message: reportedMessage,
           chatRoomId: audience.chatRooms[0]?.chatRoomId ?? null,
           tripId: audience.tripIds[0] ?? null,
         };
