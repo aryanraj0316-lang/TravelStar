@@ -176,7 +176,7 @@ export default function TravelGuideScreen() {
   // full dashboard (with fabricated stats standing in for the missing
   // data) in every case, including for a brand-new user who has never
   // applied to be a guide at all and has no way to do so from this screen.
-  const [guideStatus, setGuideStatus] = useState<'loading' | 'notSignedIn' | 'notApplied' | 'ready' | 'error'>(
+  const [guideStatus, setGuideStatus] = useState<'loading' | 'notSignedIn' | 'notApplied' | 'pendingReview' | 'rejected' | 'ready' | 'error'>(
     'loading',
   );
   const [applying, setApplying] = useState(false);
@@ -241,6 +241,10 @@ export default function TravelGuideScreen() {
         return;
       }
       setGuideProfile(guide);
+      if (guide.verifiedStatus !== 'VERIFIED') {
+        setGuideStatus(guide.verifiedStatus === 'REJECTED' ? 'rejected' : 'pendingReview');
+        return;
+      }
       setGuideStatus('ready');
       // Deliberately not awaited — these run in parallel, each with its
       // own try/catch (see below), so one failing doesn't block the rest.
@@ -272,7 +276,6 @@ export default function TravelGuideScreen() {
     const languagesSpoken = applyLanguagesSpoken.split(',').map((s) => s.trim()).filter(Boolean);
 
     if (
-      !applyLicenseNumber.trim() ||
       !Number.isFinite(experienceYears) ||
       expertisePlaces.length === 0 ||
       languagesSpoken.length === 0 ||
@@ -286,7 +289,7 @@ export default function TravelGuideScreen() {
     setApplying(true);
     try {
       const guide = await apiService.applyGuideProfile({
-        licenseNumber: applyLicenseNumber.trim(),
+        ...(applyLicenseNumber.trim() ? { licenseNumber: applyLicenseNumber.trim() } : {}),
         experienceYears,
         expertisePlaces,
         languagesSpoken,
@@ -295,7 +298,7 @@ export default function TravelGuideScreen() {
       });
       if (!guide) throw new Error('No guide profile returned.');
       setGuideProfile(guide);
-      setGuideStatus('ready');
+      setGuideStatus('pendingReview');
       toast(t('travelGuide.applySubmitted'), 'success');
     } catch (e) {
       toast(errorToastMessage(e, t('travelGuide.applyFailed')), 'error');
@@ -1021,6 +1024,8 @@ export default function TravelGuideScreen() {
               </Text>
             </View>
           )}
+          {guideStatus === 'pendingReview' ? <Text style={styles.reviewGateBadge}>PENDING REVIEW · GUIDE ACCESS LOCKED</Text> : null}
+          {guideStatus === 'rejected' ? <Text style={styles.reviewRejectedBadge}>APPLICATION NOT APPROVED</Text> : null}
         </View>
 
         {/* Floating Capsule Navigation Bar — only once there's a real
@@ -1096,6 +1101,7 @@ export default function TravelGuideScreen() {
               onChangeText={setApplyLicenseNumber}
               placeholder={t('travelGuide.applyLicenseNumberPlaceholder')}
             />
+            <Text style={styles.applyOptionalNote}>{t('travelGuide.applyLicenseOptionalHelp')}</Text>
             <Input
               label={t('travelGuide.applyExperienceYears')}
               value={applyExperienceYears}
@@ -1139,6 +1145,21 @@ export default function TravelGuideScreen() {
             />
           </View>
         </ScrollView>
+      )}
+
+      {guideStatus === 'pendingReview' && guideProfile && (
+        <ScreenEmpty
+          title={t('travelGuide.pendingReviewTitle')}
+          message={guideProfile.licenseNumber && guideProfile.licenseReviewStatus !== 'APPROVED'
+            ? t('travelGuide.pendingLicenseReviewMessage')
+            : t('travelGuide.pendingGuideReviewMessage')}
+          actionLabel={t('travelGuide.checkReviewStatus')}
+          onAction={() => void loadGuideProfile()}
+        />
+      )}
+
+      {guideStatus === 'rejected' && (
+        <ScreenEmpty title={t('travelGuide.guideReviewRejectedTitle')} message={t('travelGuide.guideReviewRejectedMessage')} />
       )}
 
       {guideStatus === 'ready' && (
@@ -2406,6 +2427,33 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginBottom: 2,
     lineHeight: 17,
+  },
+  applyOptionalNote: {
+    fontSize: 12,
+    color: C.textMuted,
+    marginTop: -5,
+  },
+  reviewGateBadge: {
+    color: '#854d0e',
+    backgroundColor: '#fef3c7',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    overflow: 'hidden',
+  },
+  reviewRejectedBadge: {
+    color: '#991b1b',
+    backgroundColor: '#fee2e2',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    overflow: 'hidden',
   },
 
   // ── Header Executive Box ─────────────────────────────

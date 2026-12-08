@@ -65,7 +65,7 @@ async function assertOwnsGuideProfile(
 ): Promise<boolean> {
   const guide = await prisma.guideProfile.findUnique({
     where: { id: guideProfileId },
-    select: { userId: true },
+    select: { userId: true, verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true },
   });
 
   if (!guide) {
@@ -79,6 +79,13 @@ async function assertOwnsGuideProfile(
     res
       .status(403)
       .json({ ok: false, error: { code: 'FORBIDDEN', message: 'You do not have access to this guide profile.' } });
+    return false;
+  }
+
+  if ((guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) && !isAdmin(req)) {
+    res
+      .status(403)
+      .json({ ok: false, error: { code: 'GUIDE_REVIEW_PENDING', message: 'Guide tools are available after admin approval.' } });
     return false;
   }
 
@@ -97,12 +104,11 @@ router.get('/', async (req, res) => {
 
   try {
     const rows = await prisma.guideProfile.findMany({
-      where: { AND: [cursorFilter(cursor), { OR: [{ reviewOnly: false }, { userId: req.user?.id ?? '' }] }] },
+      where: { AND: [cursorFilter(cursor), { verifiedStatus: 'VERIFIED' }, { OR: [{ licenseNumber: null }, { licenseReviewStatus: 'APPROVED' }] }, { OR: [{ reviewOnly: false }, { userId: req.user?.id ?? '' }] }] },
       // Strictly createdAt-desc: cursorFilter pages on `createdAt < cursor`,
       // so any other sort key silently skips rows across pages. Sorting
-      // verified guides first would also need VerificationStatus's enum
-      // order to put VERIFIED before PENDING, and it does not. The client
-      // badges each row's verifiedStatus instead.
+      // Public results are already restricted to approved guides. Keep a
+      // single createdAt sort so cursor pages remain stable.
       orderBy: { createdAt: 'desc' },
       take: takeWithLookahead(limit),
       include: {
@@ -124,8 +130,7 @@ router.get('/', async (req, res) => {
         ? `${g.user.profile.firstName} ${g.user.profile.lastName || ''}`.trim()
         : null,
       avatar: g.user?.profile?.avatarUrl ?? null,
-      // PENDING until an admin verifies the licence (POST /:id/verify). The
-      // client needs this to badge the row honestly.
+      // Only verified profiles reach this public mapper.
       verifiedStatus: g.verifiedStatus,
       // Null means nobody has rated this guide yet, which is not the same
       // as a perfect score.
@@ -179,10 +184,13 @@ router.get('/profile', async (req, res) => {
   }
 });
 
-// 1b. Apply to become a guide. Always starts PENDING — only an admin can
-// move a profile to VERIFIED (see POST /:id/verify).
+// 1b. Apply to become a guide. Every application starts PENDING; any
+// supplied licence has its own review status, and guide approval is separate.
 const createGuideProfileSchema = z.object({
-  licenseNumber: z.string().trim().min(4).max(64),
+  licenseNumber: z.preprocess(
+    (value) => typeof value === 'string' && value.trim() === '' ? undefined : value,
+    z.string().trim().min(4).max(64).optional(),
+  ),
   // Optional: v1 does not store identity/credential documents
   // (docs/REMEDIATION.md §12.1). An admin verifies the licence number
   // out-of-band before moving the profile to VERIFIED.
@@ -203,7 +211,7 @@ router.post('/profile', async (req, res) => {
         ok: false,
         error: {
           code: 'VALIDATION_FAILED',
-          message: 'Please provide your licence details to apply.',
+          message: 'Please check the guide application details.',
           details: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
         },
       });
@@ -222,11 +230,13 @@ router.post('/profile', async (req, res) => {
         });
     }
 
-    const { licensePhotoUrl, ...rest } = parsed.data;
+    const { licenseNumber, licensePhotoUrl, ...rest } = parsed.data;
     const guide = await prisma.guideProfile.create({
       data: {
         userId,
         ...rest,
+        licenseNumber: licenseNumber ?? null,
+        licenseReviewStatus: licenseNumber ? 'PENDING' : 'NOT_PROVIDED',
         licensePhotoUrl: licensePhotoUrl ?? null,
         availability: {},
         verifiedStatus: 'PENDING',
@@ -253,6 +263,13 @@ const guideMediaUploadUrlSchema = z.object({
 });
 
 router.post('/media-upload-url', async (req, res) => {
+  const guide = await prisma.guideProfile.findUnique({
+    where: { userId: requireUserId(req) },
+    select: { verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true },
+  });
+  if (!guide || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) {
+    return res.status(403).json({ ok: false, error: { code: 'GUIDE_REVIEW_PENDING', message: 'Guide uploads are available after admin approval.' } });
+  }
   const parsed = guideMediaUploadUrlSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -318,6 +335,13 @@ router.post('/:id/verify', requireRole(['ADMIN']), async (req, res) => {
       return res
         .status(404)
         .json({ ok: false, error: { code: 'GUIDE_PROFILE_NOT_FOUND', message: 'Guide profile not found.' } });
+    }
+
+    if (parsed.data.decision === 'VERIFIED' && guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED') {
+      return res.status(409).json({
+        ok: false,
+        error: { code: 'LICENSE_REVIEW_REQUIRED', message: 'Approve the supplied licence before approving this guide.' },
+      });
     }
 
     const [updated] = await prisma.$transaction([
@@ -477,6 +501,10 @@ router.get('/:id/earnings', async (req, res) => {
 router.get('/:id/packages', async (req, res) => {
   const { id } = req.params;
   try {
+    const guide = await prisma.guideProfile.findUnique({ where: { id }, select: { verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true } });
+    if (!guide || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide listing not found.' } });
+    }
     const packages = await prisma.guidePackage.findMany({
       where: { guideProfileId: id },
       orderBy: { createdAt: 'desc' },
@@ -650,6 +678,10 @@ const serviceZoneSchema = z.object({
 router.get('/:id/service-zones', async (req, res) => {
   const { id } = req.params;
   try {
+    const guide = await prisma.guideProfile.findUnique({ where: { id }, select: { verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true } });
+    if (!guide || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide listing not found.' } });
+    }
     const zones = await prisma.guideServiceZone.findMany({
       where: { guideProfileId: id },
       orderBy: { createdAt: 'asc' },
@@ -816,6 +848,10 @@ router.get('/:id/reels', async (req, res) => {
   const { limit, cursor } = parsedQuery.data;
 
   try {
+    const guide = await prisma.guideProfile.findUnique({ where: { id }, select: { verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true } });
+    if (!guide || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide listing not found.' } });
+    }
     const rows = await prisma.guideReel.findMany({
       where: { guideProfileId: id, ...cursorFilter(cursor) },
       orderBy: { createdAt: 'desc' },

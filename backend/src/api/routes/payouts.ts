@@ -389,13 +389,13 @@ router.get('/admin/directory', async (req, res) => {
       where: search ? { OR: [{ id: search }, { user: userSearch }] } : {},
       select: {
         id: true, userId: true, user: { select: person }, licenseNumber: true,
-        verifiedStatus: true, experienceYears: true, expertisePlaces: true, languagesSpoken: true,
+        licenseReviewStatus: true, verifiedStatus: true, experienceYears: true, expertisePlaces: true, languagesSpoken: true,
         hourlyRate: true, dailyRate: true, availability: true, rating: true, createdAt: true, updatedAt: true,
         packages: true, serviceZones: true, _count: { select: { bookings: true, reviews: true, quotes: true } },
       },
     });
-    return respond(guides.map(({ licenseNumber, ...guide }) => ({
-      id: guide.id, title: displayName(guide.user), fields: { ...guide, licenceLastFour: licenseNumber.slice(-4) },
+    return respond(guides.map((guide) => ({
+      id: guide.id, title: displayName(guide.user), fields: guide,
     })));
   }
   const rows = await prisma.user.findMany({
@@ -417,6 +417,50 @@ router.get('/admin/directory', async (req, res) => {
     },
   });
   return respond(rows.map((row) => ({ id: row.id, title: displayName(row), fields: row })));
+});
+
+const adminGuideApproval = z.object({ decision: z.literal('APPROVED') });
+
+router.post('/admin/guides/:guideId/license/approve', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can review guide licences.');
+  if (!adminGuideApproval.safeParse(req.body).success) return fail(res, 400, 'VALIDATION_FAILED', 'Invalid licence decision.');
+
+  const guideId = req.params.guideId!;
+  const guide = await prisma.guideProfile.findUnique({
+    where: { id: guideId },
+    select: { id: true, licenseNumber: true, licenseReviewStatus: true },
+  });
+  if (!guide) return fail(res, 404, 'NOT_FOUND', 'Guide application not found.');
+  if (!guide.licenseNumber) return fail(res, 409, 'LICENSE_NOT_PROVIDED', 'This guide did not provide an optional licence number.');
+  if (guide.licenseReviewStatus !== 'PENDING') return fail(res, 409, 'LICENSE_NOT_PENDING', 'This licence is not awaiting review.');
+
+  const [, updated] = await prisma.$transaction([
+    prisma.portalAdminLog.create({ data: { adminId: requireUserId(req), action: `GUIDE_LICENSE_APPROVED:${guideId}` } }),
+    prisma.guideProfile.update({ where: { id: guideId }, data: { licenseReviewStatus: 'APPROVED' } }),
+  ]);
+  return res.json({ ok: true, data: { id: updated.id, licenseReviewStatus: updated.licenseReviewStatus } });
+});
+
+router.post('/admin/guides/:guideId/guide/approve', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can approve guides.');
+  if (!adminGuideApproval.safeParse(req.body).success) return fail(res, 400, 'VALIDATION_FAILED', 'Invalid guide decision.');
+
+  const guideId = req.params.guideId!;
+  const guide = await prisma.guideProfile.findUnique({
+    where: { id: guideId },
+    select: { id: true, licenseNumber: true, licenseReviewStatus: true, verifiedStatus: true },
+  });
+  if (!guide) return fail(res, 404, 'NOT_FOUND', 'Guide application not found.');
+  if (guide.verifiedStatus !== 'PENDING') return fail(res, 409, 'GUIDE_NOT_PENDING', 'This guide is not awaiting approval.');
+  if (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED') {
+    return fail(res, 409, 'LICENSE_REVIEW_REQUIRED', 'Approve the supplied licence first, then approve the guide separately.');
+  }
+
+  const [, updated] = await prisma.$transaction([
+    prisma.portalAdminLog.create({ data: { adminId: requireUserId(req), action: `GUIDE_APPROVED:${guideId}` } }),
+    prisma.guideProfile.update({ where: { id: guideId }, data: { verifiedStatus: 'VERIFIED' } }),
+  ]);
+  return res.json({ ok: true, data: { id: updated.id, verifiedStatus: updated.verifiedStatus } });
 });
 
 

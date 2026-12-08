@@ -112,6 +112,12 @@ router.post('/', async (req, res) => {
         .status(404)
         .json({ ok: false, error: { code: 'PACKAGE_NOT_FOUND', message: 'That package is no longer available.' } });
     }
+    if (pkg.guide.verifiedStatus !== 'VERIFIED') {
+      return res.status(409).json({
+        ok: false,
+        error: { code: 'GUIDE_REVIEW_PENDING', message: 'This guide is not available for bookings yet.' },
+      });
+    }
     if (pkg.guide.userId === userId) {
       return res
         .status(400)
@@ -215,10 +221,16 @@ router.post('/hire', async (req, res) => {
   try {
     const guide = await prisma.guideProfile.findUnique({
       where: { id: guideProfileId },
-      select: { id: true, userId: true },
+      select: { id: true, userId: true, verifiedStatus: true },
     });
     if (!guide) {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide not found.' } });
+    }
+    if (guide.verifiedStatus !== 'VERIFIED') {
+      return res.status(409).json({
+        ok: false,
+        error: { code: 'GUIDE_REVIEW_PENDING', message: 'This guide is not available for bookings yet.' },
+      });
     }
     if (guide.userId === userId) {
       return res

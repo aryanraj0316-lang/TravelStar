@@ -582,8 +582,9 @@ export type VerificationStatus = 'PENDING' | 'VERIFIED' | 'REJECTED';
 export interface GuideProfile {
   id: string;
   userId: string;
-  licenseNumber: string;
+  licenseNumber: string | null;
   licensePhotoUrl: string | null;
+  licenseReviewStatus: 'NOT_PROVIDED' | 'PENDING' | 'APPROVED';
   experienceYears: number;
   expertisePlaces: string[];
   languagesSpoken: string[];

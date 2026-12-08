@@ -147,6 +147,76 @@ function PhonePePayout({ token, row, refresh, showDetails }: {
   );
 }
 
+function GuideReviewActions({ token, row, refresh }: {
+  token: string;
+  row: { id: string; fields: Record<string, unknown> };
+  refresh: () => Promise<unknown>;
+}) {
+  const confirm = useConfirm();
+  const hasLicense = typeof row.fields.licenseNumber === 'string' && row.fields.licenseNumber.length > 0;
+  const licenseStatus = String(row.fields.licenseReviewStatus ?? (hasLicense ? 'PENDING' : 'NOT_PROVIDED'));
+  const guideStatus = String(row.fields.verifiedStatus ?? 'PENDING');
+  const approveLicense = useMutation({
+    mutationFn: () => apiService.approveAdminGuideLicense(token, row.id),
+    onSuccess: async () => { toast('Licence approved.', 'success'); await refresh(); },
+    onError: (error) => toast(errorToastMessage(error, 'Could not approve this licence.'), 'error'),
+  });
+  const approveGuide = useMutation({
+    mutationFn: () => apiService.approveAdminGuide(token, row.id),
+    onSuccess: async () => { toast('Guide approved. Guide portal access and bookings are enabled.', 'success'); await refresh(); },
+    onError: (error) => toast(errorToastMessage(error, 'Could not approve this guide.'), 'error'),
+  });
+  const canApproveGuide = guideStatus === 'PENDING' && (!hasLicense || licenseStatus === 'APPROVED');
+
+  return (
+    <View style={styles.guideReview}>
+      <Text style={styles.heading}>Verification and access</Text>
+      {hasLicense ? (
+        <View style={styles.guideReviewFact}>
+          <Text style={styles.label}>Licence number · verify with the issuing authority</Text>
+          <Text selectable style={styles.body}>{String(row.fields.licenseNumber)}</Text>
+          <Text style={[styles.statusPill, licenseStatus === 'APPROVED' ? styles.guideApproved : styles.guidePending]}>
+            Licence {display(licenseStatus)}
+          </Text>
+        </View>
+      ) : (
+        <View style={styles.guideReviewFact}>
+          <Text style={styles.body}>No licence provided · optional</Text>
+          <Text style={[styles.statusPill, styles.guideNeutral]}>Licence review not required</Text>
+        </View>
+      )}
+      <View style={styles.guideReviewFact}>
+        <Text style={styles.label}>Guide access status</Text>
+        <Text style={[styles.statusPill, guideStatus === 'VERIFIED' ? styles.guideApproved : guideStatus === 'REJECTED' ? styles.guideRejected : styles.guidePending]}>
+          {guideStatus === 'VERIFIED' ? 'Approved · access enabled' : guideStatus === 'REJECTED' ? 'Rejected · access blocked' : 'Pending · access blocked'}
+        </Text>
+      </View>
+      <Text style={styles.label}>
+        Licence verification and guide approval are separate decisions. Every guide applicant needs guide approval before accessing guide tools or receiving bookings.
+      </Text>
+      <View style={styles.chips}>
+        {hasLicense && licenseStatus === 'PENDING' ? (
+          <Pressable accessibilityRole="button" disabled={approveLicense.isPending} style={[styles.guideAction, approveLicense.isPending && styles.guideActionDisabled]} onPress={() => void (async () => {
+            if (await confirm({ title: 'Approve this licence?', message: 'Confirm that you checked the submitted licence number with the issuing authority.', confirmLabel: 'Approve licence' })) approveLicense.mutate();
+          })()}>
+            <Text style={styles.guideActionText}>{approveLicense.isPending ? 'Saving…' : 'Approve licence'}</Text>
+          </Pressable>
+        ) : null}
+        {canApproveGuide ? (
+          <Pressable accessibilityRole="button" disabled={approveGuide.isPending} style={[styles.guideAction, styles.guideActionPrimary, approveGuide.isPending && styles.guideActionDisabled]} onPress={() => void (async () => {
+            if (await confirm({ title: 'Approve this guide?', message: 'This enables guide portal access and allows travellers to book this guide.', confirmLabel: 'Approve guide' })) approveGuide.mutate();
+          })()}>
+            <Text style={[styles.guideActionText, styles.guideActionPrimaryText]}>{approveGuide.isPending ? 'Saving…' : 'Approve guide'}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {hasLicense && licenseStatus === 'PENDING' && guideStatus === 'PENDING' ? (
+        <Text style={styles.label}>Approve the licence first; then approve the guide as a separate step.</Text>
+      ) : null}
+    </View>
+  );
+}
+
 const objectFields = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const labelFor = (key: string) => key.replace(/^_/, '').replace(/([a-z])([A-Z])/g, '$1 $2')
@@ -788,9 +858,17 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
             )) : entries.map((row) => (
               <View key={row.id} style={styles.card}>
                 <Pressable style={styles.cardHeader} accessibilityRole="button" accessibilityState={{ expanded: expanded === row.id }} onPress={() => section === 'users' || section === 'organizers' ? setSelectedUser(row.id) : toggle(row.id)}>
-                  <Text style={styles.heading}>{row.title}</Text><Text style={styles.label}>{section === 'users' || section === 'organizers' ? 'Open user record' : expanded === row.id ? 'Hide details' : 'View details'}</Text>
+                  <View style={styles.summary}>
+                    <Text style={styles.heading}>{row.title}</Text>
+                    {section === 'guides' ? <Text style={styles.label}>
+                      {row.fields.verifiedStatus === 'VERIFIED' ? 'Guide approved' : row.fields.verifiedStatus === 'REJECTED' ? 'Guide rejected' : 'Guide pending'}
+                      {' · '}{row.fields.licenseNumber ? `Licence ${display(String(row.fields.licenseReviewStatus ?? 'PENDING'))}` : 'No licence provided'}
+                    </Text> : null}
+                  </View>
+                  <Text style={styles.label}>{section === 'users' || section === 'organizers' ? 'Open user record' : expanded === row.id ? 'Hide details' : 'View details'}</Text>
                 </Pressable>
                 {expanded === row.id ? <View style={styles.details}>
+                  {section === 'guides' ? <GuideReviewActions token={token} row={row} refresh={() => directory.refetch()} /> : null}
                   <Fields fields={row.fields} />
                   {typeof (row.fields.creatorId ?? row.fields.userId) === 'string' ? <Button title="Open related user record"
                     onPress={() => setSelectedUser(String(row.fields.creatorId ?? row.fields.userId))} /> : null}
@@ -866,6 +944,17 @@ const styles = StyleSheet.create({
   cardHeader: { padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   summary: { flex: 1, gap: 4 },
   details: { gap: 12, borderTopWidth: 1, borderColor: '#e2e8f0', padding: 14 },
+  guideReview: { gap: 11, padding: 14, borderRadius: 10, borderWidth: 1, borderColor: '#bfdbfe', backgroundColor: '#eff6ff' },
+  guideReviewFact: { alignItems: 'flex-start', gap: 5, padding: 11, borderRadius: 8, backgroundColor: '#fff' },
+  guidePending: { color: '#854d0e', backgroundColor: '#fef3c7' },
+  guideApproved: { color: '#166534', backgroundColor: '#dcfce7' },
+  guideRejected: { color: '#991b1b', backgroundColor: '#fee2e2' },
+  guideNeutral: { color: '#475569', backgroundColor: '#f1f5f9' },
+  guideAction: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 8, backgroundColor: '#dbeafe', borderWidth: 1, borderColor: '#93c5fd' },
+  guideActionPrimary: { backgroundColor: '#15803d', borderColor: '#15803d' },
+  guideActionDisabled: { opacity: 0.55 },
+  guideActionText: { color: '#1e3a8a', fontWeight: '700' },
+  guideActionPrimaryText: { color: '#fff' },
   form: { gap: 8, backgroundColor: '#f8fafc', padding: 10, borderRadius: 8 },
   fields: { flexDirection: 'row', flexWrap: 'wrap', gap: 14 },
   field: { flexBasis: 175, flexGrow: 1, minWidth: 0, gap: 3 },

@@ -1411,6 +1411,18 @@ export const apiService = {
     return request(`/payouts/admin/directory?${params}`, { isolatedToken: token });
   },
 
+  async approveAdminGuideLicense(token: string, guideId: string): Promise<{ id: string; licenseReviewStatus: string } | null> {
+    return request(`/payouts/admin/guides/${guideId}/license/approve`, {
+      isolatedToken: token, method: 'POST', body: JSON.stringify({ decision: 'APPROVED' }),
+    });
+  },
+
+  async approveAdminGuide(token: string, guideId: string): Promise<{ id: string; verifiedStatus: string } | null> {
+    return request(`/payouts/admin/guides/${guideId}/guide/approve`, {
+      isolatedToken: token, method: 'POST', body: JSON.stringify({ decision: 'APPROVED' }),
+    });
+  },
+
   async getUnreadAdminPayments(token: string): Promise<{ count: number } | null> {
     return request('/payouts/admin/unread-payments', { isolatedToken: token });
   },
@@ -1502,9 +1514,9 @@ export const apiService = {
   // The backend endpoint (POST /guides/profile) has existed since the guide
   // feature was built — nothing in the client ever called it, so there was
   // no way to actually become a guide through the app. Always starts
-  // PENDING; only an admin's POST /guides/:id/verify can move it to VERIFIED.
+  // PENDING; the admin portal reviews any supplied licence and separately approves the guide.
   async applyGuideProfile(data: {
-    licenseNumber: string;
+    licenseNumber?: string;
     licensePhotoUrl?: string;
     experienceYears: number;
     expertisePlaces: string[];

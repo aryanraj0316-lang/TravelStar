@@ -409,7 +409,7 @@ model GuideProfile {
   id              String             @id @default(uuid())
   userId          String             @unique
   user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
-  licenseNumber   String             @unique
+  licenseNumber   String?            @unique
   licensePhotoUrl String? // optional — v1 stores no credential documents (§12.1)
   experienceYears Int
   expertisePlaces String[] // List of places/destinations
@@ -418,6 +418,7 @@ model GuideProfile {
   dailyRate       Decimal            @db.Decimal(12, 2)
   availability    Json // Weekly/custom calendar representation
   verifiedStatus  VerificationStatus @default(PENDING)
+  licenseReviewStatus GuideLicenseReviewStatus @default(NOT_PROVIDED)
   // Null until a real review exists. It used to default to 5.0, so every
   // brand-new unverified guide was presented to travellers at full marks.
   rating          Float?
@@ -431,6 +432,12 @@ model GuideProfile {
   reels                   GuideReel[]
   timelineStopAssignments TripTimelineStopGuide[]
   serviceZones            GuideServiceZone[]
+}
+
+enum GuideLicenseReviewStatus {
+  NOT_PROVIDED
+  PENDING
+  APPROVED
 }
 
 // Where a guide actually operates, as a circle they define themselves.
