@@ -66,11 +66,16 @@ export default function TripDetailModal({
   const { profile, isLoggedIn, setActiveRoomId } = useApp();
 
   const [midwayJoin, setMidwayJoin] = useState(false);
+  const [bookingPartySize, setBookingPartySize] = useState(1);
   const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
 
   React.useEffect(() => {
     setAvatarLoadFailed(false);
+    setBookingPartySize(1);
   }, [trip?.id]);
+  React.useEffect(() => {
+    if (!visible) setBookingPartySize(1);
+  }, [visible]);
   const [startCity, setStartCity] = useState('');
   const [endCity, setEndCity] = useState('');
   const [joinedMsg, setJoinedMsg] = useState(false);
@@ -125,6 +130,8 @@ export default function TripDetailModal({
     )) || null;
   const price = trip.budget;
   const isMyTrip = isLoggedIn && !!(profile && profile.id && trip.creatorId && trip.creatorId === profile.id);
+  const maxBookingPartySize = Math.max(1, Math.min(9, Number(trip.availableSeats) || 0));
+  const selectedBookingPartySize = Math.min(bookingPartySize, maxBookingPartySize);
 
   // TripTimelineStop rows are the app's real "checkpoint" entity (see the
   // plan doc) — organizer-authored, geolocated, and already returned by the
@@ -543,6 +550,57 @@ export default function TripDetailModal({
                   </View>
                 </View>
 
+                {/* Standard full-trip group booking. Midway has its own
+                    unchanged party selector below. */}
+                {!midwayJoin && (
+                  <View style={styles.bookingPartySection}>
+                    <View>
+                      <Text style={styles.bookingPartyTitle}>
+                        {t('tripDetailModal.bookingPartyTitle', 'How many people are you booking for now?')}
+                      </Text>
+                      <Text style={styles.bookingPartyHint}>
+                        {t('tripDetailModal.bookingPartyHint', 'Include yourself. A separate details card is required for each traveller before checkout.')}
+                      </Text>
+                    </View>
+                    <View style={styles.bookingPartyControlRow}>
+                      <Text style={styles.bookingPartyLabel}>
+                        {t('tripDetailModal.bookingPartyLabel', 'People in this booking')}
+                      </Text>
+                      <View style={styles.familyStepperRow}>
+                        <TouchableOpacity
+                          style={[styles.familyStepperBtn, selectedBookingPartySize <= 1 && styles.stepperDisabled]}
+                          onPress={() => setBookingPartySize((count) => Math.max(1, count - 1))}
+                          disabled={selectedBookingPartySize <= 1}
+                          accessibilityRole="button"
+                          accessibilityLabel={t('tripDetailModal.decreaseBookingParty', 'Decrease number of travellers')}
+                          accessibilityState={{ disabled: selectedBookingPartySize <= 1 }}
+                        >
+                          <Text style={styles.familyStepperBtnText}>−</Text>
+                        </TouchableOpacity>
+                        <Text style={styles.bookingPartyCount}>{selectedBookingPartySize}</Text>
+                        <TouchableOpacity
+                          style={[styles.familyStepperBtn, selectedBookingPartySize >= maxBookingPartySize && styles.stepperDisabled]}
+                          onPress={() => setBookingPartySize((count) => Math.min(maxBookingPartySize, count + 1))}
+                          disabled={selectedBookingPartySize >= maxBookingPartySize}
+                          accessibilityRole="button"
+                          accessibilityLabel={t('tripDetailModal.increaseBookingParty', 'Increase number of travellers')}
+                          accessibilityState={{ disabled: selectedBookingPartySize >= maxBookingPartySize }}
+                        >
+                          <Text style={styles.familyStepperBtnText}>+</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                    <View style={styles.priceCalcRow}>
+                      <Text style={styles.bookingPartyHint}>
+                        {t('tripDetailModal.bookingPartyTotal', { count: selectedBookingPartySize, defaultValue: 'Total for {{count}} people' })}
+                      </Text>
+                      <Text style={styles.bookingPartyTotal}>
+                        {formatINR((Number(price) || 0) * selectedBookingPartySize)}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+
                 {/* Midway Toggle */}
                 <View style={[styles.toggleRow, { marginTop: 14 }]}>
                   <View style={{ flex: 1 }}>
@@ -795,7 +853,7 @@ export default function TripDetailModal({
                 <TripBookingActions
                   trip={{ id: trip.id, availableSeats: trip.availableSeats }}
                   perPersonPrice={midwayJoin && startCity && endCity ? calculateMidwayPrice() : Number(price) || 0}
-                  partySize={midwayJoin ? 1 + familyMemberCount : 1}
+                  partySize={midwayJoin ? 1 + familyMemberCount : selectedBookingPartySize}
                   requestOpts={
                     midwayJoin
                       ? {
@@ -807,7 +865,9 @@ export default function TripDetailModal({
                           toStopId: toStopId ?? undefined,
                           joiningDate: joiningDateIso,
                         }
-                      : undefined
+                      : selectedBookingPartySize > 1
+                        ? { familyMemberCount: selectedBookingPartySize - 1 }
+                        : undefined
                   }
                   isMyTrip={isMyTrip}
                   onClose={onClose}
@@ -1251,6 +1311,23 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginLeft: 4,
   },
+  bookingPartySection: {
+    backgroundColor: C.cardAlt,
+    borderColor: C.border,
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 12,
+    marginTop: 14,
+    marginBottom: 12,
+    gap: 10,
+  },
+  bookingPartyTitle: { fontSize: 14, fontWeight: '700', color: C.text },
+  bookingPartyHint: { fontSize: 12, color: C.textSecondary, lineHeight: 17, marginTop: 3 },
+  bookingPartyControlRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  bookingPartyLabel: { flex: 1, fontSize: 13, fontWeight: '600', color: C.text },
+  bookingPartyCount: { fontSize: 18, fontWeight: '800', color: C.blueText, minWidth: 24, textAlign: 'center' },
+  bookingPartyTotal: { fontSize: 15, fontWeight: '800', color: C.text },
+  stepperDisabled: { opacity: 0.4 },
   findGuideLink: {
     flexDirection: 'row',
     alignItems: 'center',

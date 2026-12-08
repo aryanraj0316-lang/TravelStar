@@ -1346,7 +1346,7 @@ export const apiService = {
       midway?: boolean;
       fromCity?: string;
       toCity?: string;
-      /** Family Connect Midway / day-range join. */
+      /** Additional travellers in this booking (including full-route group bookings). */
       familyMemberCount?: number;
       fromStopId?: string;
       toStopId?: string;

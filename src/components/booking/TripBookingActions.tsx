@@ -46,9 +46,9 @@ type Props = {
   trip: { id: string; availableSeats: number; rules?: string | null };
   /** Per-person price shown to the traveller (midway-adjusted when segmented). */
   perPersonPrice: number;
-  /** Requester + family members. */
+  /** The booker plus every additional traveller in this booking. */
   partySize: number;
-  /** Midway / Family Connect choices, sent with the booking. */
+  /** Midway route choices and companion count, sent with the booking. */
   requestOpts?: BookingRequestOpts;
   isMyTrip: boolean;
   onClose: () => void;

@@ -3236,7 +3236,7 @@ export default function GroupOrganizerScreen() {
                                 </Text>
                                 {req.familyMemberCount > 0 ? (
                                   <Text style={styles.requestCardRoute} numberOfLines={1}>
-                                    {t('groupOrganizer.requestPartySize', {
+                                    {t('groupOrganizer.requestPartySizeOthers', {
                                       partySize: req.partySize,
                                       familyMemberCount: req.familyMemberCount,
                                     })}
