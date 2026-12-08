@@ -20,7 +20,7 @@ const phone = z
   .trim()
   .regex(/^\+?[0-9][0-9 -]{6,18}[0-9]$/, 'Enter a valid phone number');
 
-const travellerSchema = z.object({
+export const travellerSchema = z.object({
   fullName: z.string().trim().min(2, 'Enter the full name').max(100),
   age: z.number().int().min(0).max(120),
   gender: z.enum(GENDERS),

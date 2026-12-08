@@ -80,7 +80,7 @@ export default function TripBookingActions({
 }: Props) {
   const { t } = useTranslation();
   const router = useRouter();
-  const { isLoggedIn, joinTrip, cancelJoinRequest, joinRequestStatuses, setActiveRoomId } = useApp();
+  const { isLoggedIn, profile, joinTrip, cancelJoinRequest, joinRequestStatuses, setActiveRoomId } = useApp();
   const [agreed, setAgreed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [openingChat, setOpeningChat] = useState(false);
@@ -90,6 +90,7 @@ export default function TripBookingActions({
   // The traveller details form, opened by the booking button. Payment only
   // starts once it is filled in.
   const [formOpen, setFormOpen] = useState(false);
+  const [savedTravellerDetails, setSavedTravellerDetails] = useState<TravellerDetails | null>(null);
 
   if (isMyTrip) return null;
 
@@ -122,7 +123,7 @@ export default function TripBookingActions({
     }
   };
 
-  const book = () => {
+  const book = async () => {
     if (!isLoggedIn) {
       onClose();
       router.push('/auth');
@@ -130,7 +131,21 @@ export default function TripBookingActions({
     }
     if (!agreed || submitting) return;
     setBookError(null);
-    setFormOpen(true);
+    setSubmitting(true);
+    try {
+      const saved = (await apiService.getProfile())?.travellerDetails ?? profile.travellerDetails ?? null;
+      setSavedTravellerDetails(saved);
+      if (partySize === 1 && saved) {
+        await submitDetails([saved]);
+      } else {
+        setFormOpen(true);
+      }
+    } catch {
+      setSavedTravellerDetails(null);
+      setFormOpen(true);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   // Called by the details form. Throwing keeps the form open with the reason.
@@ -142,6 +157,7 @@ export default function TripBookingActions({
         // joinTrip already toasted the reason; keep it on screen too.
         throw new Error(t('booking.bookingFailed', 'We could not start your booking. Please check your connection and try again.'));
       }
+      if (travellerDetails[0]) setSavedTravellerDetails(travellerDetails[0]);
       setFormOpen(false);
       switch (created.status) {
         case 'PAYMENT_PENDING':
@@ -365,6 +381,7 @@ export default function TripBookingActions({
       <TravellerDetailsForm
         visible={formOpen}
         partySize={Math.max(1, partySize)}
+        initialDetails={savedTravellerDetails}
         submitLabel={
           isPaid
             ? t('travellerForm.continueToPayment', { amount: formatINR(total), defaultValue: 'Continue to payment • {{amount}}' })
