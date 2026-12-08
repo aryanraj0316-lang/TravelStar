@@ -2,6 +2,14 @@ import type { PrismaClient } from '@prisma/client';
 
 const person = { id: true, email: true, phoneNumber: true, profile: { select: { firstName: true, lastName: true } } } as const;
 const trip = { id: true, name: true, status: true, startDate: true, endDate: true } as const;
+const tripDetails = {
+  ...trip, description: true, cities: true, budget: true, availableSeats: true, totalSeats: true,
+  payoutUpiId: true, creator: { select: person },
+  meetingPoint: true, vehicleDetails: true, hotelDetails: true, foodIncluded: true, guideIncluded: true,
+  hotelIncluded: true, cabIncluded: true, privacy: true, rules: true, requirements: true,
+  ageLimitMin: true, ageLimitMax: true, genderPref: true, coverImage: true, category: true, languages: true,
+  createdAt: true, updatedAt: true,
+} as const;
 const booking = {
   id: true, status: true, paymentStatus: true, type: true, amount: true,
   travelDate: true, endDate: true, note: true, createdAt: true, updatedAt: true,
@@ -19,10 +27,12 @@ export function userRecordSources(db: PrismaClient, userId: string, limit: numbe
   const recent = page('createdAt', limit, after);
   return {
     createdTrips: () => db.trip.findMany({ ...recent, where: { creatorId: userId },
-      select: { ...trip, cities: true, budget: true, totalSeats: true, availableSeats: true, privacy: true, createdAt: true, updatedAt: true,
+      select: { ...tripDetails,
         _count: { select: { members: true, requests: true } } } }),
     tripMemberships: () => db.tripMember.findMany({ ...page('joinedAt', limit, after), where: { userId },
-      select: { id: true, joinedAt: true, role: true, partySize: true, trip: { select: trip },
+      select: { id: true, joinedAt: true, role: true, partySize: true, trip: { select: {
+        ...tripDetails, _count: { select: { members: true, requests: true } },
+      } },
         allocations: { select: { dayNumber: true, checkpointName: true, seatNumber: true, roomNumber: true } } } }),
     joinRequests: () => db.joinRequest.findMany({ ...recent, where: { OR: [{ userId }, { trip: { creatorId: userId } }] },
       select: { id: true, status: true, user: { select: person }, trip: { select: trip }, partySize: true,

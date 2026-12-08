@@ -327,7 +327,18 @@ export default function AdminPortal() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
-  useEffect(() => setReady(true), []);
+  useEffect(() => {
+    if (!__DEV__ || typeof window === 'undefined' || !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)) {
+      setReady(true);
+      return;
+    }
+    let active = true;
+    void apiService.openLocalAdminSession()
+      .then((session) => { if (active && session?.token) setToken(session.token); })
+      .catch(() => { /* A local server without auto sign-in uses the standard form. */ })
+      .finally(() => { if (active) setReady(true); });
+    return () => { active = false; };
+  }, []);
 
   const signIn = async () => {
     if (busy || !username.trim() || !password) return;
@@ -373,13 +384,104 @@ export default function AdminPortal() {
 
 const USER_GROUPS = {
   Account: { overview: 'Account profile', activity: 'Recent activity', sessions: 'Sign-in sessions', consents: 'Consents' },
-  Travel: { createdTrips: 'Trips created', tripMemberships: 'Trips joined', joinRequests: 'Booking requests', bookings: 'Trip and guide bookings', guideQuotes: 'Guide quotes', tripLikes: 'Trip likes', reviews: 'Reviews', savedPlaces: 'Saved destinations' },
+  Travel: { trips: 'Trips created and joined', joinRequests: 'Booking requests', bookings: 'Trip and guide bookings', guideQuotes: 'Guide quotes', tripLikes: 'Trip likes', reviews: 'Reviews', savedPlaces: 'Saved destinations' },
   Finance: { payments: 'Trip payments and payouts', wallet: 'Wallet history', transactions: 'Transactions', tripExpenses: 'Shared trip expenses' },
   Community: { groups: 'Groups joined', groupPosts: 'Group posts', groupComments: 'Group comments', stories: 'Stories', storyLikes: 'Story likes', storyViews: 'Story views', blogs: 'Blog posts', blogLikes: 'Blog likes', comments: 'Comments', follows: 'Follows', chats: 'Chat memberships', sentMessages: 'Message activity', calls: 'Call history', notifications: 'Notifications' },
   Safety: { reports: 'Safety reports', sos: 'SOS history', blocks: 'Blocks' },
 } as const;
 type UserGroup = keyof typeof USER_GROUPS;
 const userSourceLabels: Record<string, string> = Object.assign({}, ...Object.values(USER_GROUPS));
+
+function UserTripPanel({ token, userId, section, title, description, onSignOut }: {
+  token: string; userId: string; section: 'createdTrips' | 'tripMemberships'; title: string; description: string; onSignOut: () => void;
+}) {
+  const query = useInfiniteQuery({
+    queryKey: ['admin-user-trips', userId, section],
+    queryFn: ({ pageParam }) => apiService.getAdminUserRecords(token, userId, section, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (next) => next.next ?? undefined,
+  });
+  useEffect(() => {
+    if (query.error instanceof ApiError && [401, 403].includes(query.error.statusCode ?? 0)) onSignOut();
+  }, [query.error, onSignOut]);
+  const rows = query.data?.pages.flatMap((page) => page.items) ?? [];
+  const created = section === 'createdTrips';
+  return (
+    <View style={[styles.tripPanel, created ? styles.createdTripsPanel : styles.joinedTripsPanel]}>
+      <View style={styles.tripPanelHeader}>
+        <View style={styles.summary}>
+          <Text style={styles.tripPanelEyebrow}>{created ? 'ORGANIZER ACTIVITY' : 'TRAVELLER ACTIVITY'}</Text>
+          <Text style={styles.heading}>{title}</Text>
+          <Text style={styles.label}>{description}</Text>
+        </View>
+        <Text style={styles.tripCount}>{query.isLoading ? 'Loading' : `${rows.length}${query.hasNextPage ? '+' : ''}`}</Text>
+      </View>
+      {query.error ? <ScreenError title={`Could not load ${title.toLowerCase()}`} message={errorToastMessage(query.error, 'Please try again.')} onRetry={() => void query.refetch()} /> : null}
+      {query.isLoading ? <ScreenLoading label={`Loading ${title.toLowerCase()}`} /> : rows.map((row) => {
+        const trip = created ? row : objectFields(row.trip);
+        const counts = objectFields(trip._count);
+        const organizer = objectFields(trip.creator);
+        const organizerProfile = objectFields(organizer.profile);
+        const organizerName = [organizerProfile.firstName, organizerProfile.lastName].filter(Boolean).join(' ') || 'Organizer details unavailable';
+        const cities = Array.isArray(trip.cities) ? trip.cities.map(String).filter(Boolean).join(' → ') : '';
+        const allocations = Array.isArray(row.allocations) ? row.allocations.map(objectFields) : [];
+        const allocationSummary = allocations.length ? allocations.map((allocation) => [
+          allocation.checkpointName,
+          allocation.dayNumber != null ? `Day ${allocation.dayNumber}` : null,
+          allocation.seatNumber ? `Seat ${allocation.seatNumber}` : null,
+          allocation.roomNumber ? `Room ${allocation.roomNumber}` : null,
+        ].filter(Boolean).join(' · ')).join('; ') : 'No seat or room allocation recorded';
+        return (
+          <View key={row.id} style={styles.tripRecord}>
+            <View style={styles.tripRecordHeading}>
+              <View style={styles.summary}>
+                <Text style={styles.rowTitle}>{String(trip.name ?? 'Untitled trip')}</Text>
+                <Text style={styles.label}>{cities || 'Route not recorded'}</Text>
+              </View>
+              <Text style={[styles.tripStatus, created ? styles.createdTripStatus : styles.joinedTripStatus]}>
+                {display(String(trip.status ?? 'unknown'))}
+              </Text>
+            </View>
+            <View style={styles.tripFacts}>
+              <View style={styles.tripFact}><Text style={styles.label}>Trip dates</Text><Text style={styles.body}>{date(typeof trip.startDate === 'string' ? trip.startDate : null)} – {date(typeof trip.endDate === 'string' ? trip.endDate : null)}</Text></View>
+              {created ? <>
+                <View style={styles.tripFact}><Text style={styles.label}>Budget per traveller</Text><Text style={styles.body}>{trip.budget != null ? money(String(trip.budget)) : '—'}</Text></View>
+                <View style={styles.tripFact}><Text style={styles.label}>Seats available</Text><Text style={styles.body}>{String(trip.availableSeats ?? '—')} of {String(trip.totalSeats ?? '—')}</Text></View>
+                <View style={styles.tripFact}><Text style={styles.label}>Members · requests</Text><Text style={styles.body}>{String(counts.members ?? 0)} · {String(counts.requests ?? 0)}</Text></View>
+                <View style={styles.tripFact}><Text style={styles.label}>Visibility</Text><Text style={styles.body}>{display(String(trip.privacy ?? 'unknown'))}</Text></View>
+                <View style={styles.tripFact}><Text style={styles.label}>Payout UPI ID</Text><Text selectable style={styles.body}>{String(trip.payoutUpiId ?? 'Not set')}</Text></View>
+              </> : <>
+                <View style={[styles.tripFact, styles.tripFactWide]}><Text style={styles.label}>Organizer</Text><Text style={styles.body}>{organizerName}{organizer.phoneNumber ? ` · ${String(organizer.phoneNumber)}` : ''}{organizer.email ? ` · ${String(organizer.email)}` : ''}</Text></View>
+                <View style={styles.tripFact}><Text style={styles.label}>Joined</Text><Text style={styles.body}>{date(typeof row.joinedAt === 'string' ? row.joinedAt : null)}</Text></View>
+                <View style={styles.tripFact}><Text style={styles.label}>Member role · party size</Text><Text style={styles.body}>{display(String(row.role ?? 'member'))} · {String(row.partySize ?? 1)}</Text></View>
+                <View style={[styles.tripFact, styles.tripFactWide]}><Text style={styles.label}>Seat and room allocation</Text><Text style={styles.body}>{allocationSummary}</Text></View>
+              </>}
+              <View style={[styles.tripFact, styles.tripFactWide]}><Text style={styles.label}>Trip overview</Text><Text style={styles.body}>{String(trip.description ?? 'No overview recorded')}</Text></View>
+              <View style={[styles.tripFact, styles.tripFactWide]}><Text style={styles.label}>Meeting point</Text><Text style={styles.body}>{String(trip.meetingPoint ?? 'Not specified')}</Text></View>
+              <View style={styles.tripFact}><Text style={styles.label}>Category · travel style</Text><Text style={styles.body}>{[trip.category, trip.genderPref].filter(Boolean).map((value) => display(String(value))).join(' · ') || '—'}</Text></View>
+              <View style={styles.tripFact}><Text style={styles.label}>Trip inclusions</Text><Text style={styles.body}>{[
+                trip.foodIncluded ? 'Food' : null, trip.hotelIncluded ? 'Hotel' : null,
+                trip.cabIncluded ? 'Cab' : null, trip.guideIncluded ? 'Guide' : null,
+              ].filter(Boolean).join(' · ') || 'No inclusions listed'}</Text></View>
+              <View style={[styles.tripFact, styles.tripFactWide]}><Text style={styles.label}>Rules and requirements</Text><Text style={styles.body}>{[trip.rules, trip.requirements].filter(Boolean).map(String).join(' · ') || 'None recorded'}</Text></View>
+            </View>
+          </View>
+        );
+      })}
+      {!query.isLoading && !query.error && rows.length === 0 ? <Text style={styles.emptyTripText}>{created ? 'This user has not created any trips.' : 'This user has not joined any trips.'}</Text> : null}
+      {query.hasNextPage ? <Button title={query.isFetchingNextPage ? 'Loading…' : `Load more ${created ? 'created' : 'joined'} trips`} disabled={query.isFetchingNextPage} onPress={() => void query.fetchNextPage()} /> : null}
+    </View>
+  );
+}
+
+function UserTripsPanel({ token, userId, onSignOut }: { token: string; userId: string; onSignOut: () => void }) {
+  return (
+    <View style={styles.tripPanels}>
+      <UserTripPanel token={token} userId={userId} onSignOut={onSignOut} section="createdTrips" title="Trips created" description="Trips this user owns and manages, with capacity and booking activity." />
+      <UserTripPanel token={token} userId={userId} onSignOut={onSignOut} section="tripMemberships" title="Trips joined" description="Trips this user participates in, with membership and allocation details." />
+    </View>
+  );
+}
 
 function UserRecordScreen({ userId, token, bookingId, onBack, onSignOut }: {
   userId: string; token: string; bookingId?: string | undefined; onBack: () => void; onSignOut: () => void;
@@ -395,7 +497,7 @@ function UserRecordScreen({ userId, token, bookingId, onBack, onSignOut }: {
     queryFn: ({ pageParam }) => apiService.getAdminUserRecords(token, userId, section, pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (next) => next.next ?? undefined,
-    enabled: section !== 'overview',
+    enabled: section !== 'overview' && section !== 'trips',
   });
   const error = overview.error ?? records.error;
   useEffect(() => {
@@ -409,20 +511,40 @@ function UserRecordScreen({ userId, token, bookingId, onBack, onSignOut }: {
           <Button title="Back to management" onPress={onBack} />
           <Button title="Sign out" onPress={onSignOut} />
         </View>
-        <Text style={styles.title}>{overview.data?.title ?? 'User record'}</Text>
-        <View style={styles.chips}>{Object.keys(USER_GROUPS).map((key) => (
-          <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: group === key }} style={[styles.chip, group === key && styles.selected]}
-            onPress={() => { setGroup(key as UserGroup); setSection(Object.keys(USER_GROUPS[key as UserGroup])[0] ?? 'overview'); setRecordId(null); }}>
-            <Text style={styles.chipText}>{key}</Text>
-          </Pressable>
-        ))}</View>
-        <View style={styles.chips}>{Object.entries(USER_GROUPS[group]).map(([key, label]) => (
-          <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: section === key }} style={[styles.chip, section === key && styles.selected]}
-            onPress={() => { setSection(key); setRecordId(null); }}><Text style={styles.chipText}>{label}</Text></Pressable>
-        ))}</View>
+        <View style={styles.userHeader}>
+          <Text style={styles.userHeaderEyebrow}>USER RECORD</Text>
+          <Text style={styles.title}>{overview.data?.title ?? 'User record'}</Text>
+          <View style={styles.userIdentityFacts}>
+            <Text style={styles.label}>{String(overview.data?.fields.email ?? 'No email on record')}</Text>
+            <Text style={styles.label}>{String(overview.data?.fields.phoneNumber ?? 'No phone on record')}</Text>
+            <Text selectable style={styles.userId}>ID · {userId}</Text>
+          </View>
+        </View>
+        <View style={styles.navigationPanel}>
+          <View style={styles.navigationHeading}>
+            <Text style={styles.navigationTitle}>Record areas</Text>
+            <Text style={styles.label}>Choose a category to inspect this user’s data.</Text>
+          </View>
+          <View style={styles.chips}>{Object.keys(USER_GROUPS).map((key) => (
+            <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: group === key }} style={[styles.chip, group === key && styles.selected]}
+              onPress={() => { setGroup(key as UserGroup); setSection(Object.keys(USER_GROUPS[key as UserGroup])[0] ?? 'overview'); setRecordId(null); }}>
+              <Text style={styles.chipText}>{key}</Text>
+            </Pressable>
+          ))}</View>
+        </View>
+        <View style={styles.navigationPanel}>
+          <View style={styles.navigationHeading}>
+            <Text style={styles.navigationTitle}>{group} details</Text>
+            <Text style={styles.label}>Select the record type you want to review.</Text>
+          </View>
+          <View style={styles.chips}>{Object.entries(USER_GROUPS[group]).map(([key, label]) => (
+            <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: section === key }} style={[styles.chip, section === key && styles.selected]}
+              onPress={() => { setSection(key); setRecordId(null); }}><Text style={styles.chipText}>{label}</Text></Pressable>
+          ))}</View>
+        </View>
         {error ? (
           <ScreenError title="Could not load user record" message={errorToastMessage(error, 'Please try again.')} onRetry={() => void (overview.error ? overview.refetch() : records.refetch())} />
-        ) : section === 'overview' ? overview.isLoading ? <ScreenLoading /> : overview.data ? (
+        ) : section === 'trips' ? <UserTripsPanel token={token} userId={userId} onSignOut={onSignOut} /> : section === 'overview' ? overview.isLoading ? <ScreenLoading /> : overview.data ? (
           <UserOverview fields={overview.data.fields} />
         ) : null : records.isLoading ? <ScreenLoading /> : (
           <>
@@ -694,6 +816,29 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#f1f5f9' },
   content: { width: '100%', maxWidth: 1120, alignSelf: 'center', padding: 20, gap: 16 },
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16 },
+  userHeader: { gap: 8, padding: 20, borderRadius: 14, backgroundColor: '#fff', borderWidth: 1, borderColor: '#dbe3ee', borderLeftWidth: 5, borderLeftColor: '#3b82f6' },
+  userHeaderEyebrow: { color: '#2563eb', fontSize: 11, fontWeight: '800', letterSpacing: 1 },
+  userIdentityFacts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  userId: { color: '#64748b', fontSize: 12 },
+  navigationPanel: { gap: 12, padding: 16, borderRadius: 12, backgroundColor: '#e8eef7', borderWidth: 1, borderColor: '#d5dfec' },
+  navigationHeading: { gap: 3 },
+  navigationTitle: { color: '#172554', fontSize: 16, fontWeight: '800' },
+  tripPanels: { gap: 16 },
+  tripPanel: { gap: 12, padding: 16, borderRadius: 14, backgroundColor: '#fff', borderWidth: 1, borderColor: '#dbe3ee', borderLeftWidth: 5 },
+  createdTripsPanel: { borderLeftColor: '#2563eb' },
+  joinedTripsPanel: { borderLeftColor: '#0f9f7a' },
+  tripPanelHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: '#e2e8f0' },
+  tripPanelEyebrow: { color: '#64748b', fontSize: 10, fontWeight: '800', letterSpacing: 1 },
+  tripCount: { color: '#172554', fontSize: 15, fontWeight: '800', minWidth: 34, textAlign: 'center', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 9, backgroundColor: '#eff6ff' },
+  tripRecord: { gap: 12, padding: 14, borderRadius: 11, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0' },
+  tripRecordHeading: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 },
+  tripStatus: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8, fontSize: 11, fontWeight: '800', overflow: 'hidden' },
+  createdTripStatus: { backgroundColor: '#dbeafe', color: '#1d4ed8' },
+  joinedTripStatus: { backgroundColor: '#d1fae5', color: '#047857' },
+  tripFacts: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
+  tripFact: { flexBasis: 190, flexGrow: 1, minWidth: 0, gap: 3, padding: 10, borderRadius: 8, backgroundColor: '#fff' },
+  tripFactWide: { flexBasis: '100%' },
+  emptyTripText: { padding: 16, borderRadius: 8, color: '#475569', backgroundColor: '#f8fafc' },
   login: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 20 },
   loginCard: { width: '100%', maxWidth: 420, gap: 14, padding: 24, backgroundColor: '#fff', borderRadius: 16, borderWidth: 1, borderColor: '#dbe3ee' },
   loginError: { color: '#991b1b' },

@@ -1372,6 +1372,12 @@ export const apiService = {
     });
   },
 
+  async openLocalAdminSession(): Promise<{ token: string }> {
+    return request('/auth/local-admin-session', {
+      method: 'POST', isolatedToken: null, noRetry: true,
+    });
+  },
+
   async getAdminManagement(token: string): Promise<{
     users: number; organizers: number; trips: number; activeTrips: number; guides: number;
     tripRequests: number; bookings: number; guideBookings: number; openReports: number;
