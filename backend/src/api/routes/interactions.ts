@@ -498,10 +498,6 @@ router.get('/incoming-requests', async (req, res) => {
     const requests = await prisma.joinRequest.findMany({
       take: parsedQuery.data.limit,
       where: {
-        // A paid checkout is not an organizer-visible join request until
-        // the payment provider confirms capture. Keep its internal row for
-        // payment retries, but do not expose it in the requests inbox.
-        status: { not: 'PAYMENT_PENDING' },
         trip: {
           creatorId: organizerId,
         },

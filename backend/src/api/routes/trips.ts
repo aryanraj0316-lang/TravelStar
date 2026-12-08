@@ -584,13 +584,7 @@ router.get('/:id/inquiries', async (req, res) => {
         _count: { chatRoomId: true },
       }),
       prisma.joinRequest.findMany({
-        // Inquiries may exist before booking. A paid checkout is not a
-        // booking request until capture is confirmed.
-        where: {
-          tripId,
-          userId: { in: rooms.map((r) => r.inquiryUserId!).filter(Boolean) },
-          status: { not: 'PAYMENT_PENDING' },
-        },
+        where: { tripId, userId: { in: rooms.map((r) => r.inquiryUserId!).filter(Boolean) } },
         select: { userId: true, status: true },
       }),
     ]);
