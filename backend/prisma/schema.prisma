@@ -347,6 +347,8 @@ model Profile {
   bio              String?
   age              Int?
   gender           String?
+  /// AES-GCM encrypted saved booking details. Never expose this database value directly.
+  travellerDetailsEncrypted String?
   languages        String[] // Array of languages spoken
   country          String   @default("India")
   state            String?

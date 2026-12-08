@@ -28,6 +28,8 @@ import { closeBookingsBeforeAccountDeletion } from '../../services/trip-cancella
 import crypto from 'node:crypto';
 import { createAvatarUploadUrl, getMissingObjectStorageVars, ObjectStorageNotConfiguredError } from '../../lib/object-storage';
 import { issuePortalAdminToken, portalAdminConfigured } from '../../services/admin-portal-session';
+import { decryptTravellerDetails, encryptTravellerDetails } from '../../services/traveller-profile';
+import { travellerDetailsSchema, type TravellerDetails } from '../../lib/traveller-details';
 
 const router = Router();
 
@@ -50,6 +52,7 @@ interface UserWithRelations {
     selectedLanguage: string;
     sosAudienceMode: 'TRIP_GROUP' | 'NEARBY';
     sosRadiusKm: number;
+    travellerDetailsEncrypted?: string | null;
     verifiedBadge: boolean;
   } | null;
   wallet: { balance: number; rewardPoints: number } | null;
@@ -85,6 +88,7 @@ function toClientProfile(user: UserWithRelations) {
     // How far this user's own SOS reaches (Profile.sosAudienceMode).
     sosAudienceMode: user.profile?.sosAudienceMode ?? 'TRIP_GROUP',
     sosRadiusKm: user.profile?.sosRadiusKm ?? 5,
+    travellerDetails: decryptTravellerDetails(user.profile?.travellerDetailsEncrypted),
   };
 }
 
@@ -650,6 +654,8 @@ const updateProfileSchema = z.object({
   bio: z.string().trim().max(500).optional(),
   phoneNumber: z.string().trim().max(30).optional(),
   emergencyContact: z.string().trim().max(30).refine(v => !v || /^\+?[0-9][0-9 -]{6,18}[0-9]$/.test(v), 'Enter a valid emergency contact number').optional(),
+  // Parsed with the shared lead-traveller rules after the rest of the profile payload.
+  travellerDetails: z.unknown().optional(),
   languages: z.union([z.string(), z.array(z.string())]).optional(),
   travelStyles: z.union([z.string(), z.array(z.string())]).optional(),
   pushNotifications: z.boolean().optional(),
@@ -688,6 +694,25 @@ router.put('/profile', async (req, res) => {
   // `role` is deliberately absent from the schema: a client cannot change its
   // own role. Role changes are an admin action.
   const updates = parsed.data;
+  let travellerDetails: TravellerDetails | null | undefined;
+  if (updates.travellerDetails !== undefined) {
+    if (updates.travellerDetails === null) {
+      travellerDetails = null;
+    } else {
+      const savedDetails = travellerDetailsSchema.safeParse([updates.travellerDetails]);
+      if (!savedDetails.success) {
+        return res.status(400).json({
+          ok: false,
+          error: {
+            code: 'VALIDATION_FAILED',
+            message: 'Please check your traveller booking details.',
+            details: savedDetails.error.issues.map((issue) => ({ path: issue.path.slice(1).join('.'), message: issue.message })),
+          },
+        });
+      }
+      travellerDetails = savedDetails.data[0] ?? null;
+    }
+  }
 
   try {
     const userId = requireUserId(req);
@@ -722,6 +747,9 @@ router.put('/profile', async (req, res) => {
     if (updates.selectedLanguage !== undefined) profileData.selectedLanguage = updates.selectedLanguage;
     if (updates.sosAudienceMode !== undefined) profileData.sosAudienceMode = updates.sosAudienceMode;
     if (updates.sosRadiusKm !== undefined) profileData.sosRadiusKm = updates.sosRadiusKm;
+    if (travellerDetails !== undefined) {
+      profileData.travellerDetailsEncrypted = travellerDetails ? encryptTravellerDetails(travellerDetails) : null;
+    }
 
     const languages = toStringArray(updates.languages);
     if (languages) profileData.languages = languages;

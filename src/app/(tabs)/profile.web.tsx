@@ -950,6 +950,15 @@ function ProfileScreen() {
             {(() => {
               const details = [
                 {
+                  key: 'travellerBooking',
+                  value: profile.travellerDetails?.fullName
+                    ? 'Saved for quicker bookings'
+                    : 'Set up once for future bookings',
+                  label: 'Traveller booking details',
+                  icon: <Briefcase size={16} color="#0B63E5" />,
+                  tint: '#EFF6FF',
+                },
+                {
                   key: 'emergency',
                   value: profile.emergencyContact ? sanitizePhone10(profile.emergencyContact) : '',
                   label: t('profile.emergencySosContact'),
@@ -982,7 +991,11 @@ function ProfileScreen() {
                         <TouchableOpacity
                           style={styles.detailItem}
                           activeOpacity={0.7}
-                          onPress={() => (isLoggedIn ? setShowEditModal(true) : router.push('/auth?mode=SIGNUP'))}
+                          onPress={() => {
+                            if (!isLoggedIn) router.push('/auth?mode=SIGNUP');
+                            else if (d.key === 'travellerBooking') router.push('/traveller-profile' as import('expo-router').Href);
+                            else setShowEditModal(true);
+                          }}
                           accessibilityRole="button"
                         >
                           <View style={styles.menuItemLeft}>

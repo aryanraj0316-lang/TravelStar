@@ -11,6 +11,7 @@ import { amountForRequest, bookingWindowClosed, currentPaymentOrder } from '../.
 import { cancelBooking, rejectBooking } from '../../services/trip-cancellation';
 import { calculateMidwayPrice } from '../../services/midway-pricing';
 import { formatTravellerDetails, parseStoredTravellerDetails, travellerDetailsSchema } from '../../lib/traveller-details';
+import { saveTravellerDetailsToProfile } from '../../services/traveller-profile';
 
 const router = Router();
 
@@ -152,9 +153,14 @@ router.post('/join-request', async (req, res) => {
       // (same party), so the details the traveller just typed are the ones
       // the organizer receives.
       if (existing.partySize === partySize) {
-        const updated = await prisma.joinRequest.update({
-          where: { id: existing.id },
-          data: { travellerDetails, ...(acceptedTerms ? { termsAcceptedAt: new Date() } : {}) },
+        const updated = await prisma.$transaction(async (tx) => {
+          const request = await tx.joinRequest.update({
+            where: { id: existing.id },
+            data: { travellerDetails, ...(acceptedTerms ? { termsAcceptedAt: new Date() } : {}) },
+          });
+          const lead = travellerDetails[0];
+          if (lead) await saveTravellerDetailsToProfile(tx, userId, lead);
+          return request;
         });
         return res.status(200).json({ ok: true, data: updated });
       }
@@ -236,7 +242,7 @@ router.post('/join-request', async (req, res) => {
       // a trip after the organizer has removed it.
       const current = await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "Trip" WHERE "id" = ${tripId} FOR UPDATE`;
       if (!current[0] || current[0].status === 'CANCELLED') return null;
-      return tx.joinRequest.upsert({
+      const request = await tx.joinRequest.upsert({
         where: { tripId_userId: { tripId, userId } },
         create: { tripId, userId, ...requestData },
         // Booking again after a cancellation (or changing the party before
@@ -244,6 +250,9 @@ router.post('/join-request', async (req, res) => {
         // for receipts, refunds and the organizer's payout.
         update: { ...requestData, currentPaymentOrderId: null },
       });
+      const lead = travellerDetails[0];
+      if (lead) await saveTravellerDetailsToProfile(tx, userId, lead);
+      return request;
     });
     if (!joinReq) return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
 
@@ -336,10 +345,15 @@ router.put('/join-request/:id/traveller-details', async (req, res) => {
         error: { code: 'VALIDATION_FAILED', message: `Please fill in the details of all ${existing.partySize} travellers.` },
       });
     }
-    const updated = await prisma.joinRequest.update({
-      where: { id: existing.id },
-      data: { travellerDetails: parsed.data.travellerDetails },
-      select: { id: true, status: true, partySize: true },
+    const updated = await prisma.$transaction(async (tx) => {
+      const request = await tx.joinRequest.update({
+        where: { id: existing.id },
+        data: { travellerDetails: parsed.data.travellerDetails },
+        select: { id: true, status: true, partySize: true },
+      });
+      const lead = parsed.data.travellerDetails[0];
+      if (lead) await saveTravellerDetailsToProfile(tx, userId, lead);
+      return request;
     });
     return res.status(200).json({ ok: true, data: updated });
   } catch (err) {

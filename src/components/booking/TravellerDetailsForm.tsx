@@ -4,7 +4,7 @@
 // booker's saved profile. The server checks the same rules
 // (backend/src/lib/traveller-details.ts).
 import X from 'lucide-react-native/icons/x';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ActivityIndicator,
@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { TravellerDetails, TravellerGender, TravellerIdType } from '@/types/api';
 import { useKeyboardLift, useScrollToFocused } from '@/lib/useKeyboardAwareSheet';
 import { useApp } from '@/store/AppContext';
+import { apiService } from '@/services/api';
 import { C, MIN_TOUCH_TARGET } from '@/theme/tokens';
 
 const GENDERS: TravellerGender[] = ['Male', 'Female', 'Other'];
@@ -97,6 +98,8 @@ type Props = {
   visible: boolean;
   /** One card per seat. */
   partySize: number;
+  /** Saved lead-traveller profile, fetched before opening the form where possible. */
+  initialDetails?: TravellerDetails | null;
   /** Shown on the submit button, e.g. "Continue to payment". */
   submitLabel: string;
   onClose: () => void;
@@ -113,9 +116,10 @@ export default function TravellerDetailsForm(props: Props) {
   );
 }
 
-function FormSheet({ partySize, submitLabel, onClose, onSubmit }: Props) {
+function FormSheet({ partySize, initialDetails, submitLabel, onClose, onSubmit }: Props) {
   const { t } = useTranslation();
   const { profile } = useApp();
+  const editedRef = useRef(false);
   const insets = useSafeAreaInsets();
   const count = Math.max(1, partySize);
   // The first traveller starts with the name and phone from the account,
@@ -123,16 +127,47 @@ function FormSheet({ partySize, submitLabel, onClose, onSubmit }: Props) {
   const [drafts, setDrafts] = useState<Draft[]>(() => {
     const list = Array.from({ length: count }, emptyDraft);
     const lead = list[0]!;
-    lead.fullName = profile?.name ?? '';
-    lead.phone = profile?.phoneNumber ?? '';
-    lead.emergencyContactPhone = profile?.emergencyContact ?? '';
-    if (profile?.gender && (GENDERS as string[]).includes(profile.gender))
+    const saved = initialDetails ?? profile?.travellerDetails ?? null;
+    lead.fullName = saved?.fullName ?? profile?.name ?? '';
+    lead.age = saved?.age != null ? String(saved.age) : '';
+    lead.phone = saved?.phone ?? profile?.phoneNumber ?? '';
+    lead.emergencyContactName = saved?.emergencyContactName ?? '';
+    lead.emergencyContactPhone = saved?.emergencyContactPhone ?? profile?.emergencyContact ?? '';
+    lead.idType = saved?.idType ?? null;
+    lead.idNumber = saved?.idNumber ?? '';
+    if (saved?.gender && (GENDERS as string[]).includes(saved.gender)) {
+      lead.gender = saved.gender;
+    } else if (profile?.gender && (GENDERS as string[]).includes(profile.gender)) {
       lead.gender = profile.gender as TravellerGender;
+    }
     return list;
   });
   const [errors, setErrors] = useState<Errors[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Legacy payment requests can open this form without going through the
+  // trip booking button. Fetch the saved private profile in that case and
+  // prefill only if the traveller has not started editing the form.
+  useEffect(() => {
+    if (initialDetails || profile?.travellerDetails) return;
+    let active = true;
+    void apiService.getProfile().then((savedProfile) => {
+      const saved = savedProfile?.travellerDetails;
+      if (!active || !saved || editedRef.current) return;
+      setDrafts((current) => {
+        if (!current[0]) return current;
+        const next = [...current];
+        next[0] = {
+          ...next[0], fullName: saved.fullName, age: String(saved.age), gender: saved.gender,
+          phone: saved.phone ?? '', emergencyContactName: saved.emergencyContactName ?? '',
+          emergencyContactPhone: saved.emergencyContactPhone ?? '', idType: saved.idType, idNumber: saved.idNumber,
+        };
+        return next;
+      });
+    }).catch(() => { /* The form remains editable with the account's basic profile defaults. */ });
+    return () => { active = false; };
+  }, [initialDetails, profile?.travellerDetails]);
 
   // ── Keyboard: lift the sheet above it, scroll the focused box into view.
   const { height: windowHeight } = useWindowDimensions();
@@ -141,6 +176,7 @@ function FormSheet({ partySize, submitLabel, onClose, onSubmit }: Props) {
   const sheetMaxHeight = Math.max(240, (availableHeight || windowHeight) - insets.top - 8);
 
   const update = (i: number, patch: Partial<Draft>) => {
+    editedRef.current = true;
     setDrafts((prev) => prev.map((d, j) => (j === i ? { ...d, ...patch } : d)));
     setErrors((prev) => {
       if (!prev[i]) return prev;

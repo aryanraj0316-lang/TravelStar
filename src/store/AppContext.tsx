@@ -81,6 +81,8 @@ export interface UserProfile {
   email?: string;
   phoneNumber?: string;
   emergencyContact?: string;
+  /** Private booking defaults fetched from the server; never persisted in the local profile cache. */
+  travellerDetails?: TravellerDetails | null;
   bio?: string;
   languages?: string;
   travelStyles?: string;
@@ -92,6 +94,12 @@ export interface UserProfile {
   sosAudienceMode?: 'TRIP_GROUP' | 'NEARBY';
   /** Only meaningful when sosAudienceMode is NEARBY. */
   sosRadiusKm?: number;
+}
+
+function profileForLocalCache(profile: UserProfile): UserProfile {
+  const cached = { ...profile };
+  delete cached.travellerDetails;
+  return cached;
 }
 
 export interface Trip {
@@ -253,7 +261,7 @@ interface AppContextType {
   currentRole: UserRole;
   setCurrentRole: (role: UserRole) => void;
   profile: UserProfile;
-  updateProfile: (profile: Partial<UserProfile>) => void;
+  updateProfile: (profile: Partial<UserProfile>) => Promise<UserProfile | null>;
   isLoggedIn: boolean;
   sessionRestored: boolean;
   /** True once the one-time first-launch onboarding flow has been shown
@@ -742,7 +750,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setProfile(saved);
         setStoriesList((stories) => stories.map((story) => story.userId === saved.id
           ? { ...story, authorName: saved.name, authorAvatar: saved.avatar } : story));
-        void safeStorage.setItem('savedProfile', JSON.stringify(saved)).catch((e) => logger.warn('[Profile] Local sync failed:', e));
+        void safeStorage.setItem('savedProfile', JSON.stringify(profileForLocalCache(saved))).catch((e) => logger.warn('[Profile] Local sync failed:', e));
       }).catch((e) => logger.warn('[Profile] Identity refresh failed:', e));
     }
   }), [isLoggedIn, profile.id, refreshTrips, reloadJoinRequests, refreshSosAlerts]);
@@ -832,7 +840,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }),
       safeStorage.getItem('savedProfile').then((val) => {
         if (val) {
-          setProfile(JSON.parse(val));
+          setProfile(profileForLocalCache(JSON.parse(val) as UserProfile));
         }
       }),
       safeStorage.getItem('hasOnboarded').then((val) => {
@@ -858,7 +866,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               setIsLoggedIn(true);
             }
             safeStorage
-              .setItem('savedProfile', JSON.stringify(merged))
+              .setItem('savedProfile', JSON.stringify(profileForLocalCache(merged)))
               .catch((e) => logger.warn('[Hydrate] Failed to persist merged profile locally:', e));
             return merged;
           });
@@ -1165,32 +1173,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     checkUnreadChats,
   ]);
 
-  const updateProfile = useCallback((updated: Partial<UserProfile>) => {
+  const updateProfile = useCallback(async (updated: Partial<UserProfile>): Promise<UserProfile | null> => {
     let previous: UserProfile | null = null;
     setProfile((prev) => {
       previous = prev;
       const next = { ...prev, ...updated };
       safeStorage
-        .setItem('savedProfile', JSON.stringify(next))
+        .setItem('savedProfile', JSON.stringify(profileForLocalCache(next)))
         .catch((e) => logger.warn('[Profile] Failed to persist profile locally:', e));
       return next;
     });
-    apiService.updateProfile(updated).then((saved) => {
+    try {
+      const saved = await apiService.updateProfile(updated);
       if (saved) {
         setProfile(saved);
-        void safeStorage.setItem('savedProfile', JSON.stringify(saved)).catch((e) => logger.warn('[Profile] Local save failed:', e));
+        void safeStorage.setItem('savedProfile', JSON.stringify(profileForLocalCache(saved))).catch((e) => logger.warn('[Profile] Local save failed:', e));
         if (saved.id && (updated.name !== undefined || updated.avatar !== undefined)) {
           eventBus.emit('profileChanged', { userId: saved.id });
         }
+        return saved;
       }
-    }).catch((e) => {
+      return null;
+    } catch (e) {
       logger.warn('[Profile] Server update failed, rolling back:', e);
       if (previous) {
         setProfile(previous);
-        void safeStorage.setItem('savedProfile', JSON.stringify(previous)).catch((error) => logger.warn('[Profile] Local rollback failed:', error));
+        void safeStorage.setItem('savedProfile', JSON.stringify(profileForLocalCache(previous))).catch((error) => logger.warn('[Profile] Local rollback failed:', error));
       }
       toast(errorToastMessage(e, 'Could not save your profile changes.'), 'error');
-    });
+      return null;
+    }
   }, []);
 
   /**
