@@ -1079,23 +1079,23 @@ function ProfileScreen() {
 
               <View style={styles.menuDivider} />
 
-              {profile.role === 'ORGANIZER' || profile.role === 'ADMIN' ? (
+              {isLoggedIn ? (
                 <>
                   <TouchableOpacity
                     style={styles.menuItem}
                     activeOpacity={0.7}
                     onPress={() => router.push('/payouts')}
                     accessibilityRole="button"
-                    accessibilityLabel={t('profile.payouts', 'Payouts')}
+                    accessibilityLabel={t('profile.payouts', 'Organizer UPI & payouts')}
                   >
                     <View style={styles.menuItemLeft}>
                       <View style={[styles.menuIconBadge, { backgroundColor: '#EFF6FF' }]}>
                         <Landmark size={16} color="#1D4ED8" />
                       </View>
                       <View style={styles.menuItemTextCol}>
-                        <Text style={styles.menuItemTitle}>{t('profile.payouts', 'Payouts')}</Text>
+                        <Text style={styles.menuItemTitle}>{t('profile.payouts', 'Organizer UPI & payouts')}</Text>
                         <Text style={styles.menuItemSub}>
-                          {t('profile.payoutsSub', 'Trip earnings and UPI payouts')}
+                          {t('profile.payoutsSub', 'Set your UPI ID before creating trips; view payout status here.')}
                         </Text>
                       </View>
                     </View>

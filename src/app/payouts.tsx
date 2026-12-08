@@ -13,8 +13,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 export default function PayoutsScreen() {
   const router = useRouter();
   const confirm = useConfirm();
-  const { isLoggedIn, profile, currentRole } = useApp();
-  const canEditUpi = isLoggedIn && currentRole === 'ORGANIZER';
+  const { isLoggedIn, profile } = useApp();
+  // UPI setup is part of organizer onboarding, so a first-time organizer can
+  // configure it before creating their first trip. This does not grant the
+  // account any additional authorization.
+  const canEditUpi = isLoggedIn;
   const settings = useQuery({
     queryKey: ['payouts', 'upi-settings', profile.id],
     queryFn: () => apiService.getOrganizerUpiSettings(),
