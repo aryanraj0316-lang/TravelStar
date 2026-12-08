@@ -1061,7 +1061,7 @@ function MapScreen() {
     });
     return unsub;
   }, []);
-  const { triggerSOS, trips, profile, isLoggedIn, requestedTrips, reloadJoinRequests, setNavbarHidden, sosAlerts } = useApp();
+  const { triggerSOS, trips, profile, isLoggedIn, requestedTrips, joinRequestStatuses, reloadJoinRequests, setNavbarHidden, sosAlerts } = useApp();
   const { tripId, focusLat, focusLng, focusLabel, isSos, sosId, t: searchTimestamp } = useLocalSearchParams<{
     tripId: string;
     focusLat?: string;
@@ -2104,9 +2104,20 @@ function MapScreen() {
 
                   {!isMyTrip && activeTrip && (
                     requestedTrips.has(activeTrip.id) ? (
-                      <View style={[styles.joinTripBtn, styles.joinTripBtnRequested]}>
-                        <Check size={13} color="#2ECC71" style={{ marginRight: 6 }} />
-                        <Text style={styles.joinTripBtnRequestedText}>{t('map.requested')}</Text>
+                      <View style={[
+                        styles.joinTripBtn,
+                        styles.joinTripBtnRequested,
+                        joinRequestStatuses.get(activeTrip.id)?.status === 'PAYMENT_PENDING' && { backgroundColor: '#FFF4D6', borderColor: '#F2B94B' },
+                      ]}>
+                        {joinRequestStatuses.get(activeTrip.id)?.status === 'PAYMENT_PENDING'
+                          ? <Clock size={13} color="#B45309" style={{ marginRight: 6 }} />
+                          : <Check size={13} color="#2ECC71" style={{ marginRight: 6 }} />}
+                        <Text style={[
+                          styles.joinTripBtnRequestedText,
+                          joinRequestStatuses.get(activeTrip.id)?.status === 'PAYMENT_PENDING' && { color: '#92400E' },
+                        ]}>
+                          {joinRequestStatuses.get(activeTrip.id)?.status === 'PAYMENT_PENDING' ? t('map.paymentDue', 'Payment due') : t('map.requested')}
+                        </Text>
                       </View>
                     ) : (
                       <TouchableOpacity

@@ -203,6 +203,7 @@ function TripResultCard({
   isMyTrip,
   isRequested,
   isConfirmed = false,
+  isPaymentPending = false,
   onToggleLike,
   onOpenTrip,
 }: {
@@ -212,6 +213,8 @@ function TripResultCard({
   isRequested: boolean;
   /** The booking is confirmed (seat allocated), not just requested. */
   isConfirmed?: boolean;
+  /** Paid checkout exists, but payment has not been captured yet. */
+  isPaymentPending?: boolean;
   onToggleLike: (id: string) => void;
   onOpenTrip: (trip: Trip) => void;
 }) {
@@ -337,9 +340,11 @@ function TripResultCard({
                 <Text style={[styles.myTripBadgeText, { color: C.blueText, fontWeight: '700' }]}>{t('search.yourCreation')}</Text>
               </View>
             ) : isRequested ? (
-              <View style={[styles.joinBtn, styles.joinBtnRequested]}>
-                <Check size={11} color="#2ECC71" style={{ marginRight: 4 }} />
-                <Text style={[styles.joinBtnText, styles.joinBtnRequestedText]} numberOfLines={1}>{isConfirmed ? t('search.confirmed') : t('search.requested')}</Text>
+              <View style={[styles.joinBtn, styles.joinBtnRequested, isPaymentPending && { backgroundColor: '#FFF4D6', borderColor: '#F2B94B' }]}>
+                {isPaymentPending ? <Clock size={11} color="#B45309" style={{ marginRight: 4 }} /> : <Check size={11} color="#2ECC71" style={{ marginRight: 4 }} />}
+                <Text style={[styles.joinBtnText, styles.joinBtnRequestedText, isPaymentPending && { color: '#92400E' }]} numberOfLines={1}>
+                  {isPaymentPending ? t('search.paymentDue', 'Payment due') : isConfirmed ? t('search.confirmed') : t('search.requested')}
+                </Text>
               </View>
             ) : (
               <TouchableOpacity
@@ -798,6 +803,7 @@ function SearchScreen() {
               }
               isRequested={requestedTrips.has(item.id)}
               isConfirmed={joinRequestStatuses.get(item.id)?.status === 'CONFIRMED'}
+              isPaymentPending={joinRequestStatuses.get(item.id)?.status === 'PAYMENT_PENDING'}
               onToggleLike={toggleLike}
               onOpenTrip={openTrip}
             />

@@ -693,6 +693,7 @@ function FeaturedTripsCarouselBase({
           const durationText = formatTripDuration(trip);
           const transportText = tripTransportLabel(trip);
           const alreadyRequested = requestedTrips.has(trip.id);
+          const isPaymentPending = joinRequestStatuses.get(trip.id)?.status === 'PAYMENT_PENDING';
           // A confirmed seat is not a request any more.
           const isConfirmed = joinRequestStatuses.get(trip.id)?.status === 'CONFIRMED';
 
@@ -790,15 +791,15 @@ function FeaturedTripsCarouselBase({
                       opened a client-invented `room-<tripId>` (CONVENTIONS
                       §5) that a non-member cannot post in. */}
                   <TouchableOpacity
-                    style={[styles.joinBtn, alreadyRequested && styles.joinBtnRequested]}
-                    disabled={alreadyRequested}
-                    onPress={() => handleJoin(trip)}
+                    style={[styles.joinBtn, alreadyRequested && styles.joinBtnRequested, isPaymentPending && { backgroundColor: '#FFF4D6', borderColor: '#F2B94B' }]}
+                    disabled={alreadyRequested && !isPaymentPending}
+                    onPress={() => isPaymentPending ? onOpenTrip(trip) : handleJoin(trip)}
                     accessibilityRole="button"
-                    accessibilityState={{ disabled: alreadyRequested }}
-                    accessibilityLabel={alreadyRequested ? t(isConfirmed ? 'home.joinConfirmed' : 'home.joinRequested') : t('home.joinNow')}
+                    accessibilityState={{ disabled: alreadyRequested && !isPaymentPending }}
+                    accessibilityLabel={isPaymentPending ? t('home.joinPaymentDue', 'Payment due') : alreadyRequested ? t(isConfirmed ? 'home.joinConfirmed' : 'home.joinRequested') : t('home.joinNow')}
                   >
-                    <Text style={[styles.joinBtnText, alreadyRequested && styles.joinBtnRequestedText]} numberOfLines={2}>
-                      {alreadyRequested ? t(isConfirmed ? 'home.joinConfirmed' : 'home.joinRequested') : t('home.joinNow')}
+                    <Text style={[styles.joinBtnText, alreadyRequested && styles.joinBtnRequestedText, isPaymentPending && { color: '#92400E' }]} numberOfLines={2}>
+                      {isPaymentPending ? t('home.joinPaymentDue', 'Payment due') : alreadyRequested ? t(isConfirmed ? 'home.joinConfirmed' : 'home.joinRequested') : t('home.joinNow')}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1406,6 +1407,7 @@ function WebFeaturedTripsBase({
         const durationText = formatTripDuration(trip);
         const transportText = tripTransportLabel(trip);
         const alreadyRequested = requestedTrips.has(trip.id);
+        const isPaymentPending = joinRequestStatuses.get(trip.id)?.status === 'PAYMENT_PENDING';
           // A confirmed seat is not a request any more.
           const isConfirmed = joinRequestStatuses.get(trip.id)?.status === 'CONFIRMED';
 
@@ -1488,15 +1490,15 @@ function WebFeaturedTripsBase({
                   <Text style={webStyles.tripPrice}>{formatINR(trip.budget)}</Text>
                 </View>
                 <TouchableOpacity
-                  style={[webStyles.joinBtn, alreadyRequested && styles.joinBtnRequested]}
-                  disabled={alreadyRequested}
-                  onPress={() => handleJoin(trip)}
+                  style={[webStyles.joinBtn, alreadyRequested && styles.joinBtnRequested, isPaymentPending && { backgroundColor: '#FFF4D6', borderColor: '#F2B94B' }]}
+                  disabled={alreadyRequested && !isPaymentPending}
+                  onPress={() => isPaymentPending ? onOpenTrip(trip) : handleJoin(trip)}
                   accessibilityRole="button"
-                  accessibilityState={{ disabled: alreadyRequested }}
-                  accessibilityLabel={alreadyRequested ? t(isConfirmed ? 'home.joinConfirmed' : 'home.joinRequested') : t('home.joinNow')}
+                  accessibilityState={{ disabled: alreadyRequested && !isPaymentPending }}
+                  accessibilityLabel={isPaymentPending ? t('home.joinPaymentDue', 'Payment due') : alreadyRequested ? t(isConfirmed ? 'home.joinConfirmed' : 'home.joinRequested') : t('home.joinNow')}
                 >
-                  <Text style={[webStyles.joinBtnText, alreadyRequested && styles.joinBtnRequestedText]}>
-                    {alreadyRequested ? t(isConfirmed ? 'home.joinConfirmed' : 'home.joinRequested') : t('home.joinNow')}
+                  <Text style={[webStyles.joinBtnText, alreadyRequested && styles.joinBtnRequestedText, isPaymentPending && { color: '#92400E' }]}>
+                    {isPaymentPending ? t('home.joinPaymentDue', 'Payment due') : alreadyRequested ? t(isConfirmed ? 'home.joinConfirmed' : 'home.joinRequested') : t('home.joinNow')}
                   </Text>
                 </TouchableOpacity>
               </View>

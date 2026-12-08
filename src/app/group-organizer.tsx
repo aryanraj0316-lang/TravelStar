@@ -202,10 +202,10 @@ const INQUIRY_STATUS_LABEL_KEYS: Record<NonNullable<TripInquiryThread['joinReque
 
 // The Approvals tab's filters. "To allocate" is both paid-but-unallocated
 // states — the organizer's to-do list.
-type RequestFilter = 'ALL' | 'PENDING' | 'PAYMENT_PENDING' | 'TO_ALLOCATE' | 'CONFIRMED' | 'REJECTED';
+type RequestFilter = 'ALL' | 'PENDING' | 'TO_ALLOCATE' | 'CONFIRMED' | 'REJECTED';
 const TO_ALLOCATE: readonly JoinRequestStatus[] = ['PAYMENT_COMPLETED', 'ALLOCATION_PENDING'];
 function matchesRequestFilter(status: JoinRequestStatus, filter: RequestFilter): boolean {
-  if (filter === 'ALL') return true;
+  if (filter === 'ALL') return status !== 'PAYMENT_PENDING';
   if (filter === 'TO_ALLOCATE') return TO_ALLOCATE.includes(status);
   if (filter === 'REJECTED') return status === 'REJECTED' || status === 'CANCELLED' || status === 'REFUNDED';
   return status === filter;
@@ -3021,7 +3021,9 @@ export default function GroupOrganizerScreen() {
                     <View style={{ gap: 8 }}>
                       {inquiries.map((thread) => {
                         const threadName = thread.user.name || t('groupOrganizer.unnamedTraveler');
-                        const chipStatus = thread.hasJoinRequest ? thread.joinRequestStatus : null;
+                        const chipStatus = thread.hasJoinRequest && thread.joinRequestStatus !== 'PAYMENT_PENDING'
+                          ? thread.joinRequestStatus
+                          : null;
                         return (
                           <TouchableOpacity
                             key={thread.chatRoomId}
@@ -3148,7 +3150,6 @@ export default function GroupOrganizerScreen() {
                       { key: 'ALL', label: 'All' },
                       { key: 'TO_ALLOCATE', label: 'To Allocate' },
                       { key: 'PENDING', label: 'Pending' },
-                      { key: 'PAYMENT_PENDING', label: 'Awaiting Pay' },
                       { key: 'CONFIRMED', label: 'Confirmed' },
                       { key: 'REJECTED', label: 'Closed' },
                     ] as { key: RequestFilter; label: string }[]).map((filter) => {
@@ -3189,8 +3190,6 @@ export default function GroupOrganizerScreen() {
                           <Text style={styles.emptyRequestsBoxTitle}>
                             {requestFilter === 'PENDING'
                               ? 'No pending join requests'
-                              : requestFilter === 'PAYMENT_PENDING'
-                              ? 'No bookings awaiting payment'
                               : requestFilter === 'TO_ALLOCATE'
                               ? 'Nobody is waiting for allocation'
                               : requestFilter === 'CONFIRMED'
@@ -3311,19 +3310,17 @@ export default function GroupOrganizerScreen() {
                               </View>
                             )}
 
-                            {(req.status === 'PENDING' || req.status === 'PAYMENT_PENDING') && (
+                            {req.status === 'PENDING' && (
                               <View style={styles.requestActionRow}>
-                                {req.status === 'PENDING' && (
-                                  <TouchableOpacity
-                                    style={styles.requestAcceptBtn}
-                                    onPress={() => handleApproveRequest(req.id, req.applicantName || 'Traveler', req.applicantAvatar || '')}
-                                    activeOpacity={0.8}
-                                    accessibilityRole="button"
-                                  >
-                                    <Check size={14} color={C.white} />
-                                    <Text style={styles.requestAcceptBtnText}>Accept Request</Text>
-                                  </TouchableOpacity>
-                                )}
+                                <TouchableOpacity
+                                  style={styles.requestAcceptBtn}
+                                  onPress={() => handleApproveRequest(req.id, req.applicantName || 'Traveler', req.applicantAvatar || '')}
+                                  activeOpacity={0.8}
+                                  accessibilityRole="button"
+                                >
+                                  <Check size={14} color={C.white} />
+                                  <Text style={styles.requestAcceptBtnText}>Accept Request</Text>
+                                </TouchableOpacity>
                                 <TouchableOpacity
                                   style={styles.requestRejectBtn}
                                   onPress={() => handleRejectRequest(req.id, req.applicantName || 'Traveler')}

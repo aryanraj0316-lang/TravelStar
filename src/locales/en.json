@@ -135,6 +135,7 @@
     "couldNotLoadFeed": "Could not load the feed",
     "couldNotLoadFeedMessage": "We could not reach the server. Check your connection and try again.",
     "joinRequested": "Requested",
+    "joinPaymentDue": "Payment due",
     "joinConfirmed": "Confirmed",
     "signInToCreate": "Sign in to create one",
     "createTripAuthTitle": "Plan a group trip",
@@ -244,6 +245,7 @@
     "perPerson": "per person",
     "yourCreation": "Your Creation",
     "requested": "Requested",
+    "paymentDue": "Payment due",
     "confirmed": "Confirmed",
     "requestToJoin": "View Details & Join",
     "favoriteHint": "Add to favorites",
@@ -934,6 +936,7 @@
     "speed": "Speed",
     "nextStop": "Next Stop",
     "requested": "Requested",
+    "paymentDue": "Payment due",
     "requestToJoinTrip": "View Details & Join",
     "noSeatsAvailable": "⚠️ No Seats Available — Sorry, this trip has no seats left.",
     "seatRequested": "🎉 Seat Requested! — You have requested to join \"{{name}}\". Status synced to database.",
@@ -1926,7 +1929,7 @@
     "signInToJoin": "Sign in to join",
     "requestSent": "Request sent. Waiting on the organizer.",
     "requestApproved": "Request approved.",
-    "requestAwaitingPayment": "Booked — payment pending.",
+    "requestAwaitingPayment": "Payment due — your join request is sent after payment.",
     "requestAwaitingAllocation": "Paid — the organizer is assigning your seat and rooms."
   },
   "booking": {
