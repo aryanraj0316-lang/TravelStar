@@ -27,7 +27,7 @@ import { sendEmail, isEmailConfigured } from '../../services/email';
 import { closeBookingsBeforeAccountDeletion } from '../../services/trip-cancellation';
 import crypto from 'node:crypto';
 import { createAvatarUploadUrl, getMissingObjectStorageVars, ObjectStorageNotConfiguredError } from '../../lib/object-storage';
-import { issuePortalAdminToken } from '../../services/admin-portal-session';
+import { issuePortalAdminToken, portalAdminConfigured } from '../../services/admin-portal-session';
 
 const router = Router();
 
@@ -254,6 +254,29 @@ router.post('/admin-portal/login', async (req, res) => {
     return res.status(401).json({ ok: false, error: { code: 'INVALID_CREDENTIALS', message: 'Incorrect admin username or password.' } });
   }
   await recordSuccess(key);
+  return res.set('Cache-Control', 'no-store').json({ ok: true, data: { token: issuePortalAdminToken() } });
+});
+
+function isLoopbackHost(value: string): boolean {
+  try {
+    const hostname = new URL(value.includes('://') ? value : `http://${value}`).hostname.toLowerCase();
+    return ['localhost', '127.0.0.1', '::1', '[::1]'].includes(hostname);
+  } catch {
+    return false;
+  }
+}
+
+router.post('/local-admin-session', (req, res) => {
+  const origin = req.get('origin') ?? '';
+  const remoteAddress = req.socket.remoteAddress?.toLowerCase() ?? '';
+  const loopbackClient = remoteAddress === '::1' || remoteAddress === '127.0.0.1' || remoteAddress.startsWith('::ffff:127.');
+  if (env.NODE_ENV !== 'development' || !env.LOCAL_ADMIN_AUTO_SIGN_IN || !loopbackClient ||
+      !isLoopbackHost(req.get('host') ?? '') || !isLoopbackHost(origin) || !env.CORS_ALLOWED_ORIGINS.includes(origin)) {
+    return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Not found.' } });
+  }
+  if (!portalAdminConfigured()) {
+    return res.status(503).json({ ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Configure local admin portal credentials first.' } });
+  }
   return res.set('Cache-Control', 'no-store').json({ ok: true, data: { token: issuePortalAdminToken() } });
 });
 

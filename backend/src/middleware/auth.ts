@@ -108,6 +108,8 @@ function isPublicRoute(req: Request): boolean {
   // by everyone. All three now take identity from the token, which only
   // means anything if the token is actually required.
   if (PUBLIC_PATHS.has(req.path)) return true;
+  if (req.method === 'POST' && req.path === '/auth/local-admin-session' &&
+      env.NODE_ENV === 'development' && env.LOCAL_ADMIN_AUTO_SIGN_IN) return true;
   if (req.method !== 'GET') return false;
   if (PUBLIC_GET_EXACT.has(req.path)) return true;
   return PUBLIC_GET_PATTERNS.some((re) => re.test(req.path));
