@@ -294,9 +294,11 @@ describe('manual UPI payouts', () => {
       payoutUpiId: 'attempted-override@bank',
     });
     const previousEnv = env.NODE_ENV;
-    env.NODE_ENV = 'production';
     try {
-      expect((await createTrip('Setup Required')).status).toBe(409);
+      for (const mode of ['development', 'production'] as const) {
+        env.NODE_ENV = mode;
+        expect((await createTrip(`Setup Required ${mode}`)).status).toBe(409);
+      }
     } finally {
       env.NODE_ENV = previousEnv;
     }

@@ -903,7 +903,11 @@ router.post('/', async (req, res) => {
       return res.status(404).json({ ok: false, error: { code: 'USER_NOT_FOUND', message: 'Account not found.' } });
     }
 
-    if (env.NODE_ENV === 'production' && !user.organizerUpiId) {
+    // Test fixtures intentionally create trips without payout settings. Every
+    // real app runtime (including development and staging) must have an
+    // organizer UPI saved first; this is enforced server-side so old clients
+    // and direct API requests cannot skip the setup screen.
+    if (env.NODE_ENV !== 'test' && !user.organizerUpiId) {
       return res.status(409).json({
         ok: false,
         error: { code: 'INVALID_STATUS', message: 'Set up your organizer UPI ID in Profile → Payouts before creating a trip.' },
