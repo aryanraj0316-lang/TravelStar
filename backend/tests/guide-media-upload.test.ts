@@ -70,6 +70,7 @@ describe('POST /api/v1/guides/media-upload-url', () => {
 
   it('accepts video/mp4 (rejected on other upload routes) and reports STORAGE_UNAVAILABLE, not a fake success', async () => {
     const user = await registerAndLogin('video');
+    await createGuideProfile(user.token);
     const res = await request(app)
       .post('/api/v1/guides/media-upload-url')
       .set('Authorization', `Bearer ${user.token}`)
@@ -80,6 +81,7 @@ describe('POST /api/v1/guides/media-upload-url', () => {
 
   it('rejects an unsupported content type, and is not swallowed by GET /:id', async () => {
     const user = await registerAndLogin('badtype');
+    await createGuideProfile(user.token);
     const res = await request(app)
       .post('/api/v1/guides/media-upload-url')
       .set('Authorization', `Bearer ${user.token}`)

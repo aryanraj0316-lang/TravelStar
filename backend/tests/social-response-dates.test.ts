@@ -6,6 +6,8 @@ import { filterSocial } from '../src/services/content-safety';
 import feedRouter from '../src/api/routes/feed';
 
 jest.mock('../src/services/db', () => ({ __esModule: true, default: {
+  demoEntity: { findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null) },
+  storyLike: { groupBy: jest.fn().mockResolvedValue([]) },
   userBlock: { findMany: jest.fn().mockResolvedValue([]) },
   hiddenContent: { findMany: jest.fn().mockResolvedValue([]) },
   userSafetyStatus: { findMany: jest.fn().mockResolvedValue([]) },

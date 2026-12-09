@@ -11,12 +11,14 @@ jest.mock('../src/services/location-privacy', () => ({ updatePrivateProfile: jes
 jest.mock('../src/lib/auth-context', () => ({ requireUserId: () => 'owner', isAdmin: () => false }));
 
 jest.mock('../src/services/db', () => ({ __esModule: true, default: {
+  demoEntity: { findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null) },
+  guideProfile: { findUnique: jest.fn().mockResolvedValue(null) },
   travelStory: { findMany: jest.fn(), findUnique: jest.fn() },
   guideReel: { findMany: jest.fn() },
   review: { findMany: jest.fn() },
-  user: { findUnique: jest.fn() },
+  user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([{ id: 'owner' }]) },
   storyView: { findMany: jest.fn(), count: jest.fn() },
-  storyLike: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn() },
+  storyLike: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(), groupBy: jest.fn().mockResolvedValue([]) },
   trip: { findUnique: jest.fn(), update: jest.fn() },
   $queryRaw: jest.fn(),
   $transaction: jest.fn(),
@@ -81,7 +83,7 @@ describe('tester feedback: story identity and lifetime', () => {
     expect(args.where.AND[0].createdAt.lt.toISOString()).toBe(cursor);
     expect(args.where.AND[1].createdAt.gt.getTime()).toBeGreaterThanOrEqual(before);
     expect(args.where.AND[1].createdAt.gt.getTime()).toBeLessThanOrEqual(Date.now() - 86_400_000);
-    expect((prisma.guideReel.findMany as jest.Mock).mock.calls[0][0].where).toEqual({ createdAt: { lt: new Date(cursor) } });
+    expect((prisma.guideReel.findMany as jest.Mock).mock.calls[0][0].where.AND[0]).toEqual({ createdAt: { lt: new Date(cursor) } });
   });
 });
 
@@ -107,7 +109,7 @@ describe('current identity across existing content', () => {
   });
   it('notifies connected clients only after the profile save succeeds', async () => {
     const emit = jest.fn();
-    app.set('socketio', { emit });
+    app.set('socketio', { to: jest.fn(() => ({ emit })) });
     (prisma.user.findUnique as jest.Mock).mockResolvedValue({ id: 'owner', role: 'TOURIST', profile });
     (updatePrivateProfile as jest.Mock).mockResolvedValue(profile);
     const response = await request(app).put('/auth/profile').send({ name: 'New Name' });
