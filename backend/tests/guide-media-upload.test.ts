@@ -51,6 +51,7 @@ async function createGuideProfile(token: string): Promise<string> {
     });
   expect(res.status).toBe(201);
   createdGuideProfileIds.push(res.body.data.id);
+  await prisma.guideProfile.update({ where: { id: res.body.data.id }, data: { verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
   return res.body.data.id as string;
 }
 

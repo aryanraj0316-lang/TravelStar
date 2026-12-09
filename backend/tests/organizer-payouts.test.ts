@@ -445,7 +445,8 @@ describe('manual UPI payouts', () => {
     const guides = await ledger(ownerToken, `/admin/directory?section=guides&search=${guide.id}`);
     expect(guides.status).toBe(200);
     expect(guides.body.data.items[0].fields).toMatchObject({ experienceYears: 5, dailyRate: '2500', availability: { monday: true } });
-    expect(guides.body.data.items[0].fields).not.toHaveProperty('licenseNumber');
+    // The authenticated owner needs the licence for the production review panel.
+    expect(guides.body.data.items[0].fields.licenseNumber).toBe(`GUIDE-${runId}`);
     const bankCredit = () => request(app).put(`/api/v1/payouts/admin/${payoutId}/settlement`)
       .set(auth(ownerToken)).send({ reference: 'TEST-LEDGER', amount: '1950.00', date: '2026-01-01' });
     expect((await bankCredit()).status).toBe(409);
