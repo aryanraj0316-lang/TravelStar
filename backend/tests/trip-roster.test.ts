@@ -125,6 +125,14 @@ describe('PATCH /api/v1/trips/:id/members/:userId', () => {
     // The organizer's own synthetic row has no roster fields to update.
     const organizerRow = membersRes.body.data.find((m: { userId: string }) => m.userId === organizer.userId);
     expect(organizerRow.checkedIn).toBeNull();
+
+    const outsider = await registerAndLogin('roster-persist-outsider');
+    const roster = (token: string) => request(app).get(`/api/v1/trips/${tripId}/members`).set('Authorization', `Bearer ${token}`);
+    expect((await roster(outsider.token)).status).toBe(403);
+    await bookAsMember(tripId, outsider.token);
+    const fellowRoster = await roster(outsider.token);
+    expect(fellowRoster.body.data.find((m: { userId: string }) => m.userId === joiner.userId))
+      .toMatchObject({ roomAllocated: null, seatAllocated: null, checkedIn: null });
   });
 
   it('rejects a userId that is not a member of the trip', async () => {

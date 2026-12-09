@@ -2,6 +2,7 @@ import request from 'supertest';
 import app from '../src/app';
 import prisma from '../src/services/db';
 import { uniqueTestPhone } from './test-phone';
+import { canonicalMediaUrl, issueMediaTicket } from '../src/services/media-access';
 
 /**
  * Story media has to be stored at an address other people can actually
@@ -76,8 +77,9 @@ describe('Story media storage', () => {
     expect(publicUrl).toMatch(/^https?:\/\//);
     expect(publicUrl).toMatch(/\.png$/);
 
-    // The url the client is handed must actually serve the bytes back.
-    const served = await request(app).get(new URL(publicUrl).pathname);
+    // Unattached uploads are owner-only; a copied raw URL is not public.
+    expect((await request(app).get(new URL(publicUrl).pathname)).status).toBe(404);
+    const served = await request(app).get('/api/v1/media/read').query({ ticket: issueMediaTicket(publicUrl, author.userId) });
     expect(served.status).toBe(200);
 
     const story = await request(app)
@@ -86,7 +88,9 @@ describe('Story media storage', () => {
       .send({ title: `Direct ${runId}`, content: '', coverImg: publicUrl, mediaUrl: publicUrl, location: 'Goa' });
     expect(story.status).toBe(201);
     createdStoryIds.push(story.body.data.id);
-    expect(story.body.data.coverImg).toBe(publicUrl);
+    expect(canonicalMediaUrl(story.body.data.coverImg)).toBe(publicUrl);
+    const displayed = new URL(story.body.data.coverImg);
+    expect((await request(app).get(displayed.pathname + displayed.search)).status).toBe(200);
   }, 30_000);
 
   it('keeps a video its own extension instead of saving it as a jpg', async () => {

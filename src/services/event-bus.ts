@@ -11,6 +11,7 @@ export interface InAppNotif {
 interface EventMap {
   profileChanged: { userId: string };
   safetyChanged: undefined;
+  demoVisibilityChanged: undefined;
   toggleNavbar: boolean;
   focusTripOnMap: string;
   inAppNotification: InAppNotif;

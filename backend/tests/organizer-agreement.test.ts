@@ -158,5 +158,19 @@ describe('traveller details on a request', () => {
     // The saved profile is no longer sent in place of the form.
     expect(row.applicant).toBeUndefined();
     expect(row.contact).toBeUndefined();
+
+    const order = await prisma.tripPaymentOrder.create({
+      data: {
+        joinRequestId: row.id, userId: traveller.userId, amount: 12000,
+        gateway: 'RAZORPAY', status: 'CAPTURED', idempotencyKey: `agreement-${runId}`,
+      },
+    });
+    await prisma.joinRequest.update({
+      where: { id: row.id }, data: { currentPaymentOrderId: order.id, status: 'PAYMENT_COMPLETED' },
+    });
+    const change = await request(app).patch(`/api/v1/trips/${tripId}`).set(auth(organizer.token))
+      .send({ meetingPoint: 'Changed pickup', organizerAgreement: TEST_ORGANIZER_AGREEMENT });
+    expect(change.status).toBe(409);
+    expect((await prisma.trip.findUniqueOrThrow({ where: { id: tripId } })).meetingPoint).toBe(tripBody().meetingPoint);
   });
 });

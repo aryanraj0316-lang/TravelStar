@@ -195,6 +195,7 @@ describe('SOS', () => {
       });
     expect(guideProfile.status).toBeLessThan(300);
     createdGuideProfileIds.push(guideProfile.body.data.id);
+    await prisma.guideProfile.update({ where: { id: guideProfile.body.data.id }, data: { verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
 
     const stop = await prisma.tripTimelineStop.findFirst({ where: { tripId } });
     const assigned = await request(app)

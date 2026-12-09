@@ -295,6 +295,7 @@ model User {
   storyLikes StoryLike[]
   subjectNotifications Notification[] @relation("NotificationSubject")
   subjectMessages Message[] @relation("MessageSubject")
+  demoAccessGrants DemoEntityAccess[]
 }
 
 model Session {
@@ -985,6 +986,7 @@ model Booking {
 
   payments Payment[]
   reviews  Review[]
+  notifications Notification[]
 
   @@index([userId])
   @@index([guideProfileId])
@@ -1092,9 +1094,11 @@ model ChatAttachment {
   contentType String
   bytes Bytes
   legacyKey String?
+  attachedAt DateTime?
   createdAt DateTime @default(now())
   @@index([ownerId])
   @@index([chatRoomId])
+  @@index([attachedAt, createdAt])
 }
 
 // No User FK: this outbox must survive account erasure and storage outages.
@@ -1346,6 +1350,38 @@ model PortalAdminLog {
   createdAt DateTime @default(now())
 }
 
+/// A centralized visibility restriction for any database-backed entity or
+/// stable application component. An absent row preserves existing visibility.
+model DemoEntity {
+  id         String   @id @default(uuid())
+  entityType String
+  entityId   String
+  createdBy  String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  access DemoEntityAccess[]
+
+  @@unique([entityType, entityId])
+  @@index([entityType, updatedAt])
+}
+
+/// Explicit allowlist grants for one restricted entity. Authorization is
+/// checked at request time so revocation takes effect on the next request.
+model DemoEntityAccess {
+  id         String     @id @default(uuid())
+  entityType String
+  entityId   String
+  userId     String
+  grantedBy  String
+  grantedAt  DateTime   @default(now())
+  entity     DemoEntity @relation(fields: [entityType, entityId], references: [entityType, entityId], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([entityType, entityId, userId])
+  @@index([userId, entityType])
+}
+
 model MapPin {
   id        String     @id @default(uuid())
   type      MapPinType
@@ -1381,12 +1417,17 @@ model Notification {
   /// to pay, so tapping it in the notifications list had nowhere to go —
   /// only the live socket payload could route, and only until reload.
   joinRequestId String?
+  bookingId     String?
+  booking       Booking?              @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  demoComponentId String?
   category      NotificationCategory?
   createdAt     DateTime              @default(now())
   reads         NotificationRead[]
 
   @@index([userId])
   @@index([unread])
+  @@index([bookingId])
+  @@index([demoComponentId])
 }
 
 // A device's Expo push token (docs/REMEDIATION.md §8.18 — the

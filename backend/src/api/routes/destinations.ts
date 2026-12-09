@@ -5,6 +5,7 @@ import prisma from '../../services/db';
 import { requireUserId } from '../../lib/auth-context';
 import { cacheDelete, cached } from '../../lib/cache';
 import { logger } from '../../lib/logger';
+import { canAccessDemoComponent, canAccessDemoEntity, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
 
@@ -23,11 +24,18 @@ export const invalidateTrendingDestinations = () => cacheDelete(DESTINATIONS_CAC
 // on read — see docs/REMEDIATION.md §4.9.
 router.get('/', async (req, res) => {
   try {
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoComponent('home.trendingDestinations', userId, admin))) {
+      return res.status(200).json({ ok: true, data: [] });
+    }
+    const hiddenDestinations = await hiddenDemoEntityIds('DESTINATION', userId, admin);
     const destinations = await cached(DESTINATIONS_CACHE_KEY, DESTINATIONS_CACHE_TTL_SECONDS, () =>
       prisma.destination.findMany({ where: { trending: true }, orderBy: [{ trendingOrder: 'asc' }, { name: 'asc' }, { id: 'asc' }] })
     );
-    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
-    res.status(200).json({ ok: true, data: destinations });
+    // The result is viewer-specific because Demo Mode hides destinations by allowlist.
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.status(200).json({ ok: true, data: (destinations ?? []).filter((destination) => !hiddenDestinations.includes(destination.id)) });
   } catch (err) {
     logger.error('[Destinations] DB error:', err);
     res.status(500).json({ ok: false, error: { code: 'INTERNAL', message: 'Failed to retrieve destinations' } });
@@ -52,8 +60,12 @@ router.get('/', async (req, res) => {
 router.get('/saved', async (req, res) => {
   const userId = requireUserId(req);
   try {
+    if (!(await canAccessDemoComponent('home.trendingDestinations', userId, isDemoAdministrator(req)))) {
+      return res.status(200).json({ ok: true, data: [] });
+    }
+    const hiddenDestinations = await hiddenDemoEntityIds('DESTINATION', userId, isDemoAdministrator(req));
     const saved = await prisma.savedDestination.findMany({
-      where: { userId },
+      where: { userId, destinationId: { notIn: hiddenDestinations } },
       orderBy: { createdAt: 'desc' },
       include: { destination: true },
     });
@@ -80,6 +92,10 @@ router.put('/:id/saved', async (req, res) => {
   const userId = requireUserId(req);
   const { id } = req.params;
   try {
+    if (!(await canAccessDemoComponent('home.trendingDestinations', userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('DESTINATION', id, userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'DESTINATION_NOT_FOUND', message: 'Destination not found.' } });
+    }
     const destination = await prisma.destination.findUnique({ where: { id }, select: { id: true } });
     if (!destination) {
       return res
@@ -104,6 +120,10 @@ router.delete('/:id/saved', async (req, res) => {
   const userId = requireUserId(req);
   const { id } = req.params;
   try {
+    if (!(await canAccessDemoComponent('home.trendingDestinations', userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('DESTINATION', id, userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'DESTINATION_NOT_FOUND', message: 'Destination not found.' } });
+    }
     // deleteMany, not delete: removing a bookmark that is already gone is
     // the outcome the caller asked for, not a 404 to handle.
     await prisma.savedDestination.deleteMany({ where: { userId, destinationId: id } });
@@ -123,6 +143,10 @@ router.delete('/:id/saved', async (req, res) => {
 router.get('/:id', async (req, res) => {
   const { id } = req.params;
   try {
+    if (!(await canAccessDemoEntity('DESTINATION', id, req.user?.id ?? null, isDemoAdministrator(req))) ||
+        !(await canAccessDemoComponent('home.trendingDestinations', req.user?.id ?? null, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'DESTINATION_NOT_FOUND', message: 'Destination not found' } });
+    }
     const destination = await prisma.destination.findUnique({ where: { id } });
     if (!destination) {
       return res.status(404).json({ ok: false, error: { code: 'DESTINATION_NOT_FOUND', message: 'Destination not found' } });

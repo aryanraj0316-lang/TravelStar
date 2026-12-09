@@ -11,6 +11,7 @@ import { remoteMediaUrl } from '../../lib/validators';
 import prisma from '../../services/db';
 import { logger } from '../../lib/logger';
 import { requireUserId } from '../../lib/auth-context';
+import { emitDemoAwareUserEvent } from '../../services/demo-visibility';
 import { hashPassword, verifyPassword, validatePasswordStrength, MIN_PASSWORD_LENGTH } from '../../services/password';
 import {
   issueAccessToken,
@@ -786,7 +787,14 @@ router.put('/profile', async (req, res) => {
     if (updates.name !== undefined || updates.avatar !== undefined) {
       // Only invalidate identity displays. Each client reloads through the
       // usual authorized endpoints; no private profile fields are broadcast.
-      req.app.get('socketio')?.emit('profileChanged', { userId });
+      const connectedAccountIds = await prisma.user.findMany({ select: { id: true } });
+      await emitDemoAwareUserEvent(
+        req.app.get('socketio'),
+        connectedAccountIds.map((account) => account.id),
+        'profileChanged',
+        { userId },
+        { subjectUserId: userId },
+      );
     }
     return res.status(200).json({ ok: true, data: toClientProfile(user as unknown as UserWithRelations) });
   } catch (err) {

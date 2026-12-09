@@ -65,7 +65,14 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <PersistQueryClientProvider
         client={queryClient}
-        persistOptions={{ persister: queryPersister, maxAge: QUERY_CACHE_MAX_AGE_MS }}
+        persistOptions={{
+          persister: queryPersister,
+          maxAge: QUERY_CACHE_MAX_AGE_MS,
+          buster: 'demo-visibility-v1',
+          // Only queries explicitly marked safe may survive an app restart.
+          // Default user/trip/guide/feed queries remain in memory only.
+          dehydrateOptions: { shouldDehydrateQuery: (query) => query.meta?.persistAcrossSessions === true },
+        }}
       >
         <FeedbackProvider>
           <AppProvider>

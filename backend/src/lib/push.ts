@@ -3,6 +3,7 @@ import { env } from '../config/env';
 import { logger } from './logger';
 import { pruneReadChatNotifications, pruneReadEnquiryNotifications } from '../services/enquiry-notification-hygiene';
 import { HIDDEN_FROM_LIST } from './notification-visibility';
+import { canReceiveDemoEvent, demoNotificationVisibilityWhere } from '../services/demo-visibility';
 
 /**
  * Real push delivery through the Expo push service
@@ -99,7 +100,30 @@ export async function sendPushToUsers(
 ): Promise<{ sent: number; skipped: number }> {
   try {
     const unique = [...new Set(userIds)];
-    const optedIn = await filterOptedIn(unique, category);
+    const since = new Date(Date.now() - 5 * 60 * 1000);
+    const visibilityContexts = await Promise.all(unique.map(async (userId) => {
+      const notification = await prisma.notification.findFirst({
+        where: { title: message.title, createdAt: { gte: since }, OR: [{ userId }, { userId: null }] },
+        orderBy: { createdAt: 'desc' },
+        select: { tripId: true, joinRequestId: true, bookingId: true, subjectUserId: true, chatRoomId: true, demoComponentId: true },
+      });
+      const context: Record<string, unknown> = { ...(notification ?? {}), ...(message.data ?? {}) };
+      // The persisted restriction is authoritative even if a caller also
+      // supplies arbitrary push data for navigation.
+      if (notification?.demoComponentId) {
+        context.demoComponentId = notification.demoComponentId;
+        context.componentId = notification.demoComponentId;
+      }
+      const tripIds = typeof message.data?.tripIds === 'string'
+        ? message.data.tripIds.split(',').filter(Boolean)
+        : [];
+      const allowed = tripIds.length
+        ? (await Promise.all(tripIds.map((tripId) => canReceiveDemoEvent(userId, { ...context, tripId })))).every(Boolean)
+        : await canReceiveDemoEvent(userId, context);
+      return [userId, allowed] as const;
+    }));
+    const demoAllowed = new Set(visibilityContexts.filter(([, allowed]) => allowed).map(([userId]) => userId));
+    const optedIn = await filterOptedIn(unique.filter((userId) => demoAllowed.has(userId)), category);
     const skipped = unique.length - optedIn.length;
     if (optedIn.length === 0) return { sent: 0, skipped };
 
@@ -123,7 +147,6 @@ export async function sendPushToUsers(
     // The notification row each recipient got for this push (callers create
     // it just before, with the same title), so tapping the push marks exactly
     // that notification read in the app. A push with no row (an SOS) has none.
-    const since = new Date(Date.now() - 5 * 60 * 1000);
     const rowIds = new Map(
       await Promise.all(
         recipients.map(async (uid) => {
@@ -220,7 +243,8 @@ export async function unreadCountFor(userId: string): Promise<number> {
   await pruneReadEnquiryNotifications(userId);
   await pruneReadChatNotifications(userId);
 
-  const sinceJoined = await broadcastsSinceJoined(userId);
+  const demoVisibility = await demoNotificationVisibilityWhere(userId);
+  const sinceJoined = await broadcastsSinceJoined(userId, demoVisibility);
 
   const [personal, broadcastTotal, broadcastRead] = await Promise.all([
     prisma.notification.count({
@@ -228,6 +252,7 @@ export async function unreadCountFor(userId: string): Promise<number> {
         userId,
         unread: true,
         NOT: HIDDEN_FROM_LIST,
+        AND: [demoVisibility],
       },
     }),
     prisma.notification.count({ where: sinceJoined }),
@@ -237,9 +262,9 @@ export async function unreadCountFor(userId: string): Promise<number> {
 }
 
 /** Broadcasts that can count as unread for this user: sent since they joined, and shown in the list. */
-async function broadcastsSinceJoined(userId: string) {
+async function broadcastsSinceJoined(userId: string, demoVisibility?: import('@prisma/client').Prisma.NotificationWhereInput) {
   const me = await prisma.user.findUnique({ where: { id: userId }, select: { createdAt: true } });
-  return { userId: null, createdAt: { gte: me?.createdAt ?? new Date(0) }, NOT: HIDDEN_FROM_LIST };
+  return { userId: null, createdAt: { gte: me?.createdAt ?? new Date(0) }, NOT: HIDDEN_FROM_LIST, AND: demoVisibility ? [demoVisibility] : [] };
 }
 
 /**
@@ -250,10 +275,11 @@ async function broadcastsSinceJoined(userId: string) {
  * share one. Call after unreadCountFor, which settles stale rows first.
  */
 export async function unreadSummaryFor(userId: string): Promise<{ ids: string[]; titles: string[] }> {
-  const sinceJoined = await broadcastsSinceJoined(userId);
+  const demoVisibility = await demoNotificationVisibilityWhere(userId);
+  const sinceJoined = await broadcastsSinceJoined(userId, demoVisibility);
   const [personal, broadcasts] = await Promise.all([
     prisma.notification.findMany({
-      where: { userId, unread: true, NOT: HIDDEN_FROM_LIST },
+      where: { userId, unread: true, NOT: HIDDEN_FROM_LIST, AND: [demoVisibility] },
       select: { id: true, title: true },
       orderBy: { createdAt: 'desc' },
       take: 200,

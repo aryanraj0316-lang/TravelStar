@@ -7,6 +7,7 @@ import { requireUserId, isAdmin } from '../../lib/auth-context';
 import { resolveSosAudience, sosAlertAudience, sosAllClearAudience } from '../../services/sos-audience';
 import { sendPushToUsers } from '../../lib/push';
 import { assessSosLocation } from '../../services/sos-reported-location';
+import { canReceiveDemoEvent, emitDemoAwareChatRoomEvent, emitDemoAwareUserEvent, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
 
@@ -67,11 +68,22 @@ router.get('/sos', async (req, res) => {
 
     const visible: typeof alerts = [];
     for (const a of alerts) {
-      if (admin || a.userId === callerId || a.audienceUserIds.includes(callerId)) {
-        visible.push(a);
-      } else if (a.audienceUserIds.length === 0 && (await sosAlertAudience(a)).includes(callerId)) {
-        visible.push(a);
+      const audience = await sosAlertAudience(a);
+      const normallyVisible = admin || a.userId === callerId || audience.includes(callerId);
+      if (!normallyVisible) continue;
+
+      // SOS alerts include a person's exact location. Safety-audience access
+      // remains necessary, and Demo Mode adds a second check for the person
+      // and every trip whose group is part of that alert.
+      if (!isDemoAdministrator(req)) {
+        const tripIds = (await resolveSosAudience(a.userId, { lat: a.latitude, lng: a.longitude })).tripIds;
+        const contexts = tripIds.length
+          ? tripIds.map((tripId) => ({ tripId, subjectUserId: a.userId }))
+          : [{ subjectUserId: a.userId }];
+        const allowed = await Promise.all(contexts.map((context) => canReceiveDemoEvent(callerId, context)));
+        if (!allowed.every(Boolean)) continue;
       }
+      visible.push(a);
     }
 
     const mapped = visible.map((a) => ({
@@ -190,7 +202,7 @@ router.post('/sos', sosLimiter, async (req, res) => {
       });
 
       const io = req.app.get('socketio');
-      io?.to(room.chatRoomId).emit('messageReceived', {
+      await emitDemoAwareChatRoomEvent(io, room.chatRoomId, 'messageReceived', {
         roomId: room.chatRoomId,
         message: {
           id: saved.id,
@@ -209,15 +221,16 @@ router.post('/sos', sosLimiter, async (req, res) => {
           createdAt: saved.createdAt.toISOString(),
         },
       });
-      io?.to(room.chatRoomId).emit('sosReceived', { ...alertPayload, tripId: room.tripId });
+      await emitDemoAwareChatRoomEvent(io, room.chatRoomId, 'sosReceived', { ...alertPayload, tripId: room.tripId });
     }
 
     // The Home/Chat banner appears live for the audience only. This used to
     // be broadcast to every connected device as well.
     const io = req.app.get('socketio');
-    if (io) {
-      audience.userIds.forEach((uid: string) => io.to(uid).emit('sosReceived', alertPayload));
-    }
+    await emitDemoAwareUserEvent(io, audience.userIds, 'sosReceived', alertPayload, {
+      tripIds: audience.tripIds,
+      subjectUserId: userId,
+    });
 
     if (recipients.length > 0) {
       const title = `Emergency alert — ${displayName}`;
@@ -231,6 +244,9 @@ router.post('/sos', sosLimiter, async (req, res) => {
         data: {
           screen: 'map',
           alertId: newAlert.id,
+          subjectUserId: userId,
+          ...(audience.tripIds[0] ? { tripId: audience.tripIds[0] } : {}),
+          ...(audience.tripIds.length ? { tripIds: audience.tripIds.join(',') } : {}),
           focusLat: String(latitude),
           focusLng: String(longitude),
         },
@@ -288,19 +304,29 @@ router.post('/sos/:id/resolve', async (req, res) => {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'SOS alert not found.' } });
     }
 
+    const resolvedAudience = await resolveSosAudience(alert.userId, { lat: alert.latitude, lng: alert.longitude });
+    if (!isDemoAdministrator(req)) {
+      const contexts = resolvedAudience.tripIds.length
+        ? resolvedAudience.tripIds.map((tripId) => ({ tripId, subjectUserId: alert.userId }))
+        : [{ subjectUserId: alert.userId }];
+      const allowed = await Promise.all(contexts.map((context) => canReceiveDemoEvent(userId, context)));
+      if (!allowed.every(Boolean)) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'SOS alert not found.' } });
+      }
+    }
+
     // The person in distress, an admin, or someone responsible for them on
     // the trip they are on: the organizer, or a guide assigned to one of
     // its checkpoints. Anyone else silently resolving it could leave
     // someone stranded.
     let canResolve = alert.userId === userId || isAdmin(req);
     if (!canResolve) {
-      const audience = await resolveSosAudience(alert.userId);
-      if (audience.tripIds.length > 0) {
+      if (resolvedAudience.tripIds.length > 0) {
         const [organizes, guidesAtCheckpoint] = await Promise.all([
-          prisma.trip.count({ where: { id: { in: audience.tripIds }, creatorId: userId } }),
+          prisma.trip.count({ where: { id: { in: resolvedAudience.tripIds }, creatorId: userId } }),
           prisma.tripTimelineStopGuide.count({
             where: {
-              tripTimelineStop: { tripId: { in: audience.tripIds } },
+              tripTimelineStop: { tripId: { in: resolvedAudience.tripIds } },
               guideProfile: { userId },
             },
           }),
@@ -342,12 +368,12 @@ router.post('/sos/:id/resolve', async (req, res) => {
     // clears — and to nobody else, who never saw it.
     const io = req.app.get('socketio');
     const allClear = { id, userId: alert.userId, userName: victimName, resolverName, resolutionNote };
-    new Set([...allClearTo, userId]).forEach((uid) => io?.to(uid).emit('sosResolved', allClear));
-
-    const audience = await resolveSosAudience(alert.userId, {
-      lat: alert.latitude,
-      lng: alert.longitude,
+    await emitDemoAwareUserEvent(io, [...allClearTo, userId], 'sosResolved', allClear, {
+      tripIds: resolvedAudience.tripIds,
+      subjectUserId: alert.userId,
     });
+
+    const audience = resolvedAudience;
 
     for (const room of audience.chatRooms) {
       const saved = await prisma.message.create({
@@ -361,7 +387,7 @@ router.post('/sos/:id/resolve', async (req, res) => {
           isSystem: true,
         },
       });
-      io?.to(room.chatRoomId).emit('messageReceived', {
+      await emitDemoAwareChatRoomEvent(io, room.chatRoomId, 'messageReceived', {
         roomId: room.chatRoomId,
         message: {
           id: saved.id,

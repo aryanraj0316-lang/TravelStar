@@ -6,9 +6,32 @@ import prisma from '../../services/db';
 import { logger } from '../../lib/logger';
 import { requireUserId, isAdmin } from '../../lib/auth-context';
 import { sendPushToUsers } from '../../lib/push';
+import { hasGuideBookingEnded } from '../../services/guide-reviews';
 import { buildPage, cursorFilter, cursorPageQuerySchema, takeWithLookahead } from '../../lib/pagination';
+import { canAccessDemoComponent, canAccessDemoEntity, emitDemoAwareUserEvent, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
+
+router.param('id', (req, res, next, id) => {
+  void (async () => {
+    const booking = await prisma.booking.findUnique({
+      where: { id },
+      select: { id: true, type: true, guideProfileId: true, tripId: true, userId: true, guide: { select: { userId: true } } },
+    });
+    if (!booking) return next();
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    const accessible = booking.type !== 'GUIDE' || (
+      await canAccessDemoEntity('GUIDE_BOOKING', id, userId, admin) &&
+      (!booking.guideProfileId || await canAccessDemoEntity('GUIDE', booking.guideProfileId, userId, admin)) &&
+      (!booking.guide?.userId || await canAccessDemoEntity('USER', booking.guide.userId, userId, admin)) &&
+      (!booking.userId || await canAccessDemoEntity('USER', booking.userId, userId, admin)) &&
+      (!booking.tripId || await canAccessDemoEntity('TRIP', booking.tripId, userId, admin))
+    );
+    if (!accessible) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Booking not found.' } });
+    return next();
+  })().catch(next);
+});
 
 async function createGuideBooking(data: Prisma.BookingUncheckedCreateInput & { guideProfileId: string; travelDate: Date; endDate?: Date | null }) {
   return prisma.$transaction(async (tx) => {
@@ -123,6 +146,11 @@ router.post('/', async (req, res) => {
         .status(400)
         .json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'You cannot book your own package.' } });
     }
+    if (!(await canAccessDemoComponent('guide.publicListings', userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('GUIDE', pkg.guide.id, userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('USER', pkg.guide.userId, userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'PACKAGE_NOT_FOUND', message: 'That package is no longer available.' } });
+    }
 
     const booking = await createGuideBooking({
         userId,
@@ -146,7 +174,7 @@ router.post('/', async (req, res) => {
     const title = 'New booking request';
     const content = `${travellerName} requested ${pkg.title} for ${booking.travelDate.toISOString().split('T')[0]}.`;
     await prisma.notification.create({
-      data: { userId: pkg.guide.userId, type: 'TRIP', title, content, time: 'Just now' },
+      data: { userId: pkg.guide.userId, bookingId: booking.id, type: 'TRIP', title, content, time: 'Just now' },
     });
     await sendPushToUsers([pkg.guide.userId], 'TRIP', {
       title,
@@ -232,6 +260,11 @@ router.post('/hire', async (req, res) => {
         error: { code: 'GUIDE_REVIEW_PENDING', message: 'This guide is not available for bookings yet.' },
       });
     }
+    if (!(await canAccessDemoComponent('guide.publicListings', userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('GUIDE', guideProfileId, userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('USER', guide.userId, userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide not found.' } });
+    }
     if (guide.userId === userId) {
       return res
         .status(400)
@@ -243,6 +276,10 @@ router.post('/hire', async (req, res) => {
     if (tripId) {
       const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { creatorId: true } });
       if (!trip) {
+        return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
+      }
+      if (!(await canAccessDemoEntity('TRIP', tripId, userId, isDemoAdministrator(req))) ||
+          !(await canAccessDemoEntity('USER', trip.creatorId, userId, isDemoAdministrator(req)))) {
         return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
       }
       if (trip.creatorId !== userId) {
@@ -306,7 +343,7 @@ router.post('/hire', async (req, res) => {
     const title = 'New hire request';
     const content = `${organizerName} wants to hire you from ${startDate.toISOString().split('T')[0]} to ${lastDay.toISOString().split('T')[0]}.`;
     await prisma.notification.create({
-      data: { userId: guide.userId, type: 'TRIP', title, content, time: 'Just now' },
+      data: { userId: guide.userId, bookingId: booking.id, type: 'TRIP', title, content, time: 'Just now' },
     });
     await sendPushToUsers([guide.userId], 'TRIP', {
       title,
@@ -316,14 +353,14 @@ router.post('/hire', async (req, res) => {
 
     // Live, so the guide's dashboard shows it without a refetch.
     const io = req.app.get('socketio');
-    io?.to(guide.userId).emit('bookingReceived', {
+    await emitDemoAwareUserEvent(io, [guide.userId], 'bookingReceived', {
       bookingId: booking.id,
       guideProfileId,
       status: booking.status,
       tripId: booking.tripId,
       startDate: booking.travelDate.toISOString(),
       endDate: booking.endDate?.toISOString() ?? null,
-    });
+    }, { bookingId: booking.id });
 
     return res.status(201).json({ ok: true, data: toClientBooking(booking) });
   } catch (err) {
@@ -345,8 +382,17 @@ router.get('/mine', async (req, res) => {
   const { limit, cursor } = parsedQuery.data;
 
   try {
+    const [hiddenBookings, hiddenGuides, hiddenTrips, hiddenUsers] = await Promise.all([
+      hiddenDemoEntityIds('GUIDE_BOOKING', userId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('GUIDE', userId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('TRIP', userId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('USER', userId, isDemoAdministrator(req)),
+    ]);
     const rows = await prisma.booking.findMany({
-      where: { userId, ...cursorFilter(cursor) },
+      where: { userId, ...cursorFilter(cursor), id: { notIn: hiddenBookings },
+        AND: [{ OR: [{ guideProfileId: null }, { guideProfileId: { notIn: hiddenGuides } }] },
+          { OR: [{ guide: { is: null } }, { guide: { is: { userId: { notIn: hiddenUsers } } } }] },
+          { OR: [{ tripId: null }, { tripId: { notIn: hiddenTrips } }] }] },
       orderBy: { createdAt: 'desc' },
       take: takeWithLookahead(limit),
       include: { guide: { include: { user: { include: { profile: true } } } } },
@@ -385,9 +431,19 @@ router.get('/incoming', async (req, res) => {
         error: { code: 'GUIDE_PROFILE_NOT_FOUND', message: 'No guide profile yet. Apply to become a guide first.' },
       });
     }
+    if (!(await canAccessDemoEntity('GUIDE', guide.id, userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('USER', userId, userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'GUIDE_PROFILE_NOT_FOUND', message: 'No guide profile yet.' } });
+    }
+    const [hiddenBookings, hiddenUsers, hiddenTrips] = await Promise.all([
+      hiddenDemoEntityIds('GUIDE_BOOKING', userId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('USER', userId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('TRIP', userId, isDemoAdministrator(req)),
+    ]);
 
     const rows = await prisma.booking.findMany({
-      where: { guideProfileId: guide.id, ...cursorFilter(cursor) },
+      where: { guideProfileId: guide.id, ...cursorFilter(cursor), id: { notIn: hiddenBookings },
+        userId: { notIn: hiddenUsers }, OR: [{ tripId: null }, { tripId: { notIn: hiddenTrips } }] },
       orderBy: { createdAt: 'desc' },
       take: takeWithLookahead(limit),
       include: { user: { include: { profile: true } } },
@@ -472,6 +528,10 @@ router.post('/:id/status', async (req, res) => {
       });
     }
 
+    if (status === 'COMPLETED' && !hasGuideBookingEnded(booking)) {
+      return res.status(409).json({ ok: false, error: { code: 'CONFLICT', message: 'A booking can be completed after its scheduled final day.' } });
+    }
+
     const updated = await prisma.$transaction(async (tx) => {
       if (booking.guideProfileId) {
         await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${booking.guideProfileId} FOR UPDATE`;
@@ -505,7 +565,7 @@ router.post('/:id/status', async (req, res) => {
             ? `A booking for ${updated.travelDate.toISOString().split('T')[0]} was cancelled.`
             : `Your booking on ${updated.travelDate.toISOString().split('T')[0]} was marked complete.`;
       await prisma.notification.create({
-        data: { userId: recipientId, type: 'TRIP', title, content, time: 'Just now' },
+        data: { userId: recipientId, bookingId: updated.id, type: 'TRIP', title, content, time: 'Just now' },
       });
       await sendPushToUsers([recipientId], 'TRIP', {
         title,
@@ -524,8 +584,10 @@ router.post('/:id/status', async (req, res) => {
         guideProfileId: updated.guideProfileId,
         tripId: updated.tripId,
       };
-      io.to(booking.userId).emit('bookingStatusChanged', payload);
-      if (booking.guide?.userId) io.to(booking.guide.userId).emit('bookingStatusChanged', payload);
+      await emitDemoAwareUserEvent(io, [booking.userId], 'bookingStatusChanged', payload, { bookingId: updated.id });
+      if (booking.guide?.userId) {
+        await emitDemoAwareUserEvent(io, [booking.guide.userId], 'bookingStatusChanged', payload, { bookingId: updated.id });
+      }
     }
 
     return res.status(200).json({ ok: true, data: toClientBooking(updated) });

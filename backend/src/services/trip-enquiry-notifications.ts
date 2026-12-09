@@ -1,6 +1,7 @@
 import type { Server as SocketIOServer } from 'socket.io';
 import prisma from './db';
 import { logger } from '../lib/logger';
+import { emitDemoAwareNotification } from './demo-visibility';
 import { sendPushToUsers } from '../lib/push';
 import { organizerHasUnreadInEnquiry } from './enquiry-notification-hygiene';
 
@@ -102,7 +103,7 @@ export async function notifyTripEnquiry(opts: {
       return;
     }
 
-    io?.to(organizerId).emit('notificationReceived', {
+    await emitDemoAwareNotification(io, organizerId, {
       id: notification.id,
       userId: organizerId,
       type: 'TRIP',

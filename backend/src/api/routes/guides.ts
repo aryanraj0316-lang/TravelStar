@@ -15,8 +15,24 @@ import {
   listEligibleEngagements,
   recomputeGuideRating,
 } from '../../services/guide-reviews';
+import { canAccessDemoComponent, canAccessDemoEntity, demoReviewVisibilityWhere, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
+
+router.param('id', (req, res, next, id) => {
+  void (async () => {
+    const guide = await prisma.guideProfile.findUnique({ where: { id }, select: { id: true, userId: true } });
+    if (!guide) return next();
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoComponent('guide.publicListings', userId, admin)) ||
+        !(await canAccessDemoEntity('GUIDE', id, userId, admin)) ||
+        !(await canAccessDemoEntity('USER', guide.userId, userId, admin))) {
+      return res.status(404).json({ ok: false, error: { code: 'GUIDE_PROFILE_NOT_FOUND', message: 'Guide profile not found.' } });
+    }
+    return next();
+  })().catch(next);
+});
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
@@ -103,8 +119,18 @@ router.get('/', async (req, res) => {
   const { limit, cursor } = parsedQuery.data;
 
   try {
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoComponent('guide.publicListings', userId, admin))) {
+      return res.status(200).json({ ok: true, data: [], meta: { cursor: undefined } });
+    }
+    const [hiddenGuides, hiddenUsers, reviewVisibility] = await Promise.all([
+      hiddenDemoEntityIds('GUIDE', userId, admin), hiddenDemoEntityIds('USER', userId, admin),
+      demoReviewVisibilityWhere(userId, admin),
+    ]);
     const rows = await prisma.guideProfile.findMany({
-      where: { AND: [cursorFilter(cursor), { verifiedStatus: 'VERIFIED' }, { OR: [{ licenseNumber: null }, { licenseReviewStatus: 'APPROVED' }] }, { OR: [{ reviewOnly: false }, { userId: req.user?.id ?? '' }] }] },
+      where: { AND: [cursorFilter(cursor), { verifiedStatus: 'VERIFIED' }, { OR: [{ licenseNumber: null }, { licenseReviewStatus: 'APPROVED' }] }, { OR: [{ reviewOnly: false }, { userId: req.user?.id ?? '' }] },
+        { id: { notIn: hiddenGuides } }, { userId: { notIn: hiddenUsers } }] },
       // Strictly createdAt-desc: cursorFilter pages on `createdAt < cursor`,
       // so any other sort key silently skips rows across pages. Sorting
       // Public results are already restricted to approved guides. Keep a
@@ -113,10 +139,18 @@ router.get('/', async (req, res) => {
       take: takeWithLookahead(limit),
       include: {
         user: { include: { profile: true } },
-        _count: { select: { reviews: true } },
       },
     });
     const { items: dbGuides, nextCursor } = buildPage(rows, limit);
+    const reviewStats = dbGuides.length
+      ? await prisma.review.groupBy({
+          by: ['guideProfileId'],
+          where: { AND: [reviewVisibility, { guideProfileId: { in: dbGuides.map((guide) => guide.id) } }] },
+          _avg: { rating: true },
+          _count: { _all: true },
+        })
+      : [];
+    const reviewStatsByGuide = new Map(reviewStats.map((stats) => [stats.guideProfileId, stats]));
 
     // Every field here is either real or explicitly absent. This mapper used
     // to name any guide without a filled-in profile "Verified Guide", give
@@ -134,8 +168,8 @@ router.get('/', async (req, res) => {
       verifiedStatus: g.verifiedStatus,
       // Null means nobody has rated this guide yet, which is not the same
       // as a perfect score.
-      rating: g.rating,
-      reviewCount: g._count.reviews,
+      rating: reviewStatsByGuide.get(g.id)?._avg.rating ?? null,
+      reviewCount: reviewStatsByGuide.get(g.id)?._count._all ?? 0,
       languages: g.languagesSpoken,
       // Money crosses the wire as a string (docs/CONVENTIONS.md §3) so the
       // client never has to guess whether it got a Decimal-as-string or a
@@ -532,8 +566,9 @@ router.get('/:id/reviews', async (req, res) => {
   const { limit, cursor } = parsedQuery.data;
 
   try {
+    const reviewVisibility = await demoReviewVisibilityWhere(req.user?.id ?? null, isDemoAdministrator(req));
     const rows = await prisma.review.findMany({
-      where: { guideProfileId: id, ...cursorFilter(cursor) },
+      where: { AND: [{ guideProfileId: id }, reviewVisibility, cursorFilter(cursor)] },
       orderBy: { createdAt: 'desc' },
       take: takeWithLookahead(limit),
       include: { reviewer: { include: { profile: true } }, trip: { select: { name: true } } },
@@ -568,8 +603,14 @@ router.get('/:id/reviews/eligibility', async (req, res) => {
   const { id } = req.params;
   try {
     const userId = requireUserId(req);
-    const engagements = await listEligibleEngagements(id!, userId);
-    return res.status(200).json({ ok: true, data: engagements });
+    const [engagements, hiddenTrips, hiddenBookings] = await Promise.all([
+      listEligibleEngagements(id!, userId),
+      hiddenDemoEntityIds('TRIP', userId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('GUIDE_BOOKING', userId, isDemoAdministrator(req)),
+    ]);
+    const data = engagements.filter((engagement) =>
+      engagement.kind === 'TRIP' ? !hiddenTrips.includes(engagement.id) : !hiddenBookings.includes(engagement.id));
+    return res.status(200).json({ ok: true, data });
   } catch (err) {
     logger.error('[Guides] Review eligibility error:', err);
     return res.status(500).json({ ok: false, error: { code: 'INTERNAL', message: 'Failed to check review eligibility' } });
@@ -614,6 +655,31 @@ router.post('/:id/reviews', async (req, res) => {
   try {
     const userId = requireUserId(req);
     const { rating, comment, tripId, bookingId } = parsed.data;
+
+    const admin = isDemoAdministrator(req);
+    if (tripId) {
+      const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { creatorId: true } });
+      if (!trip || !(await canAccessDemoEntity('TRIP', tripId, userId, admin)) ||
+          !(await canAccessDemoEntity('USER', trip.creatorId, userId, admin))) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'That booking or trip was not found for this guide.' } });
+      }
+    }
+    if (bookingId) {
+      const booking = await prisma.booking.findUnique({
+        where: { id: bookingId },
+        select: { id: true, userId: true, guideProfileId: true, tripId: true },
+      });
+      const bookingGuide = booking?.guideProfileId
+        ? await prisma.guideProfile.findUnique({ where: { id: booking.guideProfileId }, select: { userId: true } })
+        : null;
+      if (!booking || !(await canAccessDemoEntity('GUIDE_BOOKING', booking.id, userId, admin)) ||
+          !(await canAccessDemoEntity('USER', booking.userId, userId, admin)) ||
+          (booking.tripId && !(await canAccessDemoEntity('TRIP', booking.tripId, userId, admin))) ||
+          (bookingGuide && !(await canAccessDemoEntity('USER', bookingGuide.userId, userId, admin))) ||
+          (booking.guideProfileId && !(await canAccessDemoEntity('GUIDE', booking.guideProfileId, userId, admin)))) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'That booking or trip was not found for this guide.' } });
+      }
+    }
 
     const eligibility = bookingId
       ? await checkBookingEligibility(id!, userId, bookingId)
@@ -911,6 +977,11 @@ router.post('/:id/reels', async (req, res) => {
 router.get('/:id/live-status', async (req, res) => {
   const { id } = req.params;
   try {
+    // This route returns the guide's exact current location, so it must use
+    // the same visibility switch as the live-people map and socket updates.
+    if (!(await canAccessDemoComponent('map.livePeople', req.user?.id ?? null, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide profile not found' } });
+    }
     const guideProfile = await prisma.guideProfile.findUnique({
       where: { id },
     });
@@ -934,13 +1005,21 @@ router.get('/:id/live-status', async (req, res) => {
         status: 'CONFIRMED',
       },
       orderBy: { bookingDate: 'desc' },
+      select: { id: true, targetId: true, amount: true, userId: true, tripId: true },
     });
+    const viewerId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    const bookingVisible = activeBooking ? await Promise.all([
+      canAccessDemoEntity('GUIDE_BOOKING', activeBooking.id, viewerId, admin),
+      canAccessDemoEntity('USER', activeBooking.userId, viewerId, admin),
+      ...(activeBooking.tripId ? [canAccessDemoEntity('TRIP', activeBooking.tripId, viewerId, admin)] : []),
+    ]).then((checks) => checks.every(Boolean)) : false;
 
     return res.status(200).json({
       ok: true,
       data: {
         location: latestLoc,
-        activeGuiding: activeBooking
+        activeGuiding: activeBooking && bookingVisible
           ? {
               bookingId: activeBooking.id,
               targetId: activeBooking.targetId,
@@ -1029,12 +1108,21 @@ router.get('/:id/leads', async (req, res) => {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide profile not found' } });
     }
 
+    const userId = requireUserId(req);
+    if (!(await canAccessDemoComponent('trip.publicListings', userId, isDemoAdministrator(req)))) {
+      return res.status(200).json({ ok: true, data: [] });
+    }
+    const [hiddenTrips, hiddenUsers, hiddenBookings] = await Promise.all([
+      hiddenDemoEntityIds('TRIP', userId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('USER', userId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('TRIP_BOOKING', userId, isDemoAdministrator(req)),
+    ]);
     const trips = await prisma.trip.findMany({
-      where: leadTripsWhere(guideProfile.expertisePlaces),
+      where: { AND: [leadTripsWhere(guideProfile.expertisePlaces), { id: { notIn: hiddenTrips } }, { creatorId: { notIn: hiddenUsers } }] },
       orderBy: { startDate: 'asc' },
       take: 20,
       include: {
-        _count: { select: { requests: true } },
+        _count: { select: { requests: { where: { id: { notIn: hiddenBookings }, userId: { notIn: hiddenUsers } } } } },
         quotes: { where: { guideProfileId: id! } },
       },
     });
@@ -1111,6 +1199,12 @@ router.post('/:id/quotes', async (req, res) => {
     if (!trip) {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
     }
+    if (!(await canAccessDemoComponent('trip.publicListings', guide.userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('TRIP', tripId, guide.userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('USER', trip.creatorId, guide.userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('GUIDE', guide.id, guide.userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
+    }
     // Only quote on what the guide could actually see as a lead - not on a
     // private trip, a finished one, or their own.
     if (trip.creatorId === guide.userId) {
@@ -1168,8 +1262,14 @@ router.get('/:id/quotes', async (req, res) => {
   try {
     if (!(await assertOwnsGuideProfile(req, res, id!))) return;
 
+    const userId = requireUserId(req);
+    const [hiddenTrips, hiddenUsers] = await Promise.all([
+      hiddenDemoEntityIds('TRIP', userId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('USER', userId, isDemoAdministrator(req)),
+    ]);
+
     const quotes = await prisma.guideQuote.findMany({
-      where: { guideProfileId: id },
+      where: { guideProfileId: id, tripId: { notIn: hiddenTrips }, trip: { is: { creatorId: { notIn: hiddenUsers } } } },
       orderBy: { updatedAt: 'desc' },
       include: { trip: { select: { id: true, name: true, cities: true, startDate: true } } },
     });

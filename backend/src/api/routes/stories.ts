@@ -8,8 +8,34 @@ import { requireUserId } from '../../lib/auth-context';
 import { buildPage, cursorFilter, cursorPageQuerySchema, takeWithLookahead } from '../../lib/pagination';
 import { env } from '../../config/env';
 import path from 'path';
+import { canAccessDemoComponent, canAccessDemoEntity, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
+
+async function storyEngagementCounts(storyId: string, userId: string, administrator: boolean) {
+  const hiddenUsers = await hiddenDemoEntityIds('USER', userId, administrator);
+  const where = { storyId, userId: { notIn: hiddenUsers } };
+  const [totalViews, totalLikes] = await Promise.all([
+    prisma.storyView.count({ where }),
+    prisma.storyLike.count({ where }),
+  ]);
+  return { totalViews, totalLikes, hiddenUsers };
+}
+
+router.param('id', (req, res, next, id) => {
+  void (async () => {
+    const story = await prisma.travelStory.findUnique({ where: { id }, select: { id: true, userId: true } });
+    if (!story) return next();
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoComponent('stories.publicFeed', userId, admin)) ||
+        !(await canAccessDemoEntity('STORY', id, userId, admin)) ||
+        (story.userId && !(await canAccessDemoEntity('USER', story.userId, userId, admin)))) {
+      return res.status(404).json({ ok: false, error: { code: 'STORY_NOT_FOUND', message: 'Story not found.' } });
+    }
+    return next();
+  })().catch(next);
+});
 
 // Get all stories. Reference data is seeded once via npm run seed:reference
 router.get('/', async (req, res) => {
@@ -22,15 +48,28 @@ router.get('/', async (req, res) => {
   const { limit, cursor } = parsed.data;
 
   try {
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoComponent('stories.publicFeed', userId, admin))) return res.status(200).json({ ok: true, data: [], meta: { cursor: null } });
+    const [hiddenStories, hiddenUsers] = await Promise.all([
+      hiddenDemoEntityIds('STORY', userId, admin), hiddenDemoEntityIds('USER', userId, admin),
+    ]);
     const rows = await prisma.travelStory.findMany({
-      where: { AND: [cursorFilter(cursor), { createdAt: { gt: new Date(Date.now() - 86_400_000) } }] },
+      where: { AND: [cursorFilter(cursor), { createdAt: { gt: new Date(Date.now() - 86_400_000) } },
+        { id: { notIn: hiddenStories } }, { OR: [{ userId: null }, { userId: { notIn: hiddenUsers } }] }] },
       include: { user: { include: { profile: true } } },
       orderBy: { createdAt: 'desc' },
       take: takeWithLookahead(limit),
     });
     const { items, nextCursor } = buildPage(rows, limit);
+    const storyIds = items.map((story) => story.id);
+    const likes = storyIds.length ? await prisma.storyLike.groupBy({
+      by: ['storyId'], where: { storyId: { in: storyIds }, userId: { notIn: hiddenUsers } }, _count: { _all: true },
+    }) : [];
+    const likesByStory = new Map(likes.map((row) => [row.storyId, row._count._all]));
     res.status(200).json({ ok: true, data: items.map(({ user, ...story }) => ({
       ...story,
+      likesCount: likesByStory.get(story.id) ?? 0,
       authorName: user?.profile ? `${user.profile.firstName} ${user.profile.lastName || ''}`.trim() : story.authorName,
       authorAvatar: user?.profile ? user.profile.avatarUrl : story.authorAvatar,
     })), meta: { cursor: nextCursor } });
@@ -78,6 +117,9 @@ router.post('/', async (req, res) => {
   const userId = requireUserId(req);
 
   try {
+    if (!(await canAccessDemoComponent('stories.publicFeed', userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Story feed not found.' } });
+    }
     const user = await prisma.user.findUnique({ where: { id: userId }, include: { profile: true } });
     const authorName = user?.profile
       ? `${user.profile.firstName} ${user.profile.lastName || ''}`.trim()
@@ -156,7 +198,7 @@ router.post('/:id/view', async (req, res) => {
     }
 
     if (story.userId === userId) {
-      const totalViews = await prisma.storyView.count({ where: { storyId } });
+      const { totalViews } = await storyEngagementCounts(storyId, userId, isDemoAdministrator(req));
       return res.status(200).json({ ok: true, data: { counted: false, totalViews } });
     }
 
@@ -167,7 +209,7 @@ router.post('/:id/view', async (req, res) => {
       update: { lastViewedAt: new Date(), userName, userAvatar },
     });
 
-    const totalViews = await prisma.storyView.count({ where: { storyId } });
+    const { totalViews } = await storyEngagementCounts(storyId, userId, isDemoAdministrator(req));
     return res.status(200).json({ ok: true, data: { counted: true, totalViews } });
   } catch (err) {
     logger.warn('[Stories] View error:', err);
@@ -191,6 +233,7 @@ router.post('/:id/like', async (req, res) => {
   const userId = requireUserId(req);
 
   try {
+    const hiddenUsers = await hiddenDemoEntityIds('USER', userId, isDemoAdministrator(req));
     const story = await prisma.travelStory.findUnique({ where: { id: storyId }, select: { id: true, createdAt: true } });
     if (!story || story.createdAt.getTime() <= Date.now() - 86_400_000) {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Story not found.' } });
@@ -208,9 +251,12 @@ router.post('/:id/like', async (req, res) => {
           data: { storyId, userId, userName: identity.userName, userAvatar: identity.userAvatar },
         });
       }
-      const total = await tx.storyLike.count({ where: { storyId } });
+      const [total, visibleTotal] = await Promise.all([
+        tx.storyLike.count({ where: { storyId } }),
+        tx.storyLike.count({ where: { storyId, userId: { notIn: hiddenUsers } } }),
+      ]);
       await tx.travelStory.update({ where: { id: storyId }, data: { likesCount: total } });
-      return { liked: !existing, totalLikes: total };
+      return { liked: !existing, totalLikes: visibleTotal };
     });
     if (!result) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Story not found.' } });
     const { liked, totalLikes } = result;
@@ -244,9 +290,8 @@ router.get('/:id/interactions', async (req, res) => {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Story not found.' } });
     }
 
-    const [totalViews, totalLikes, viewerLike] = await Promise.all([
-      prisma.storyView.count({ where: { storyId } }),
-      prisma.storyLike.count({ where: { storyId } }),
+    const [{ totalViews, totalLikes, hiddenUsers }, viewerLike] = await Promise.all([
+      storyEngagementCounts(storyId, userId, isDemoAdministrator(req)),
       prisma.storyLike.findUnique({ where: { storyId_userId: { storyId, userId } }, select: { id: true } }),
     ]);
 
@@ -258,8 +303,8 @@ router.get('/:id/interactions', async (req, res) => {
     }
 
     const [views, likes] = await Promise.all([
-      prisma.storyView.findMany({ where: { storyId }, include: { user: { include: { profile: true } } }, orderBy: { lastViewedAt: 'desc' }, take: 200 }),
-      prisma.storyLike.findMany({ where: { storyId }, select: { userId: true } }),
+      prisma.storyView.findMany({ where: { storyId, userId: { notIn: hiddenUsers } }, include: { user: { include: { profile: true } } }, orderBy: { lastViewedAt: 'desc' }, take: 200 }),
+      prisma.storyLike.findMany({ where: { storyId, userId: { notIn: hiddenUsers } }, select: { userId: true } }),
     ]);
     const likedBy = new Set(likes.map((l) => l.userId));
 
@@ -305,6 +350,9 @@ router.post('/media-upload-url', async (req, res) => {
 
   try {
     const userId = requireUserId(req);
+    if (!(await canAccessDemoComponent('stories.publicFeed', userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Story feed not found.' } });
+    }
     const { uploadUrl, publicUrl } = await createStoryMediaUploadUrl(userId, parsed.data.contentType);
     return res.status(200).json({ ok: true, data: { uploadUrl, publicUrl } });
   } catch (err) {
@@ -347,6 +395,10 @@ router.post('/upload-direct', async (req, res) => {
   }
 
   try {
+    const userId = requireUserId(req);
+    if (!(await canAccessDemoComponent('stories.publicFeed', userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Story feed not found.' } });
+    }
     const { base64, contentType } = parsed.data;
     // A video saved as ".jpg" is served with the wrong content type and
     // will not play — the extension has to follow the actual media, and an
@@ -360,10 +412,10 @@ router.post('/upload-direct', async (req, res) => {
     }
     const buffer = Buffer.from(base64, 'base64');
     if (isObjectStorageConfigured()) {
-      const stored = await storeStoryMedia(requireUserId(req), buffer, contentType);
+      const stored = await storeStoryMedia(userId, buffer, contentType);
       return res.status(200).json({ ok: true, data: stored });
     }
-    const filename = `story-${requireUserId(req)}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const filename = `story-${userId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
     const uploadDir = path.join(process.cwd(), 'uploads');
     if (!fs.existsSync(uploadDir)) {
       fs.mkdirSync(uploadDir, { recursive: true });

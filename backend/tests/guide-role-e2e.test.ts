@@ -108,6 +108,15 @@ describe('guide onboarding', () => {
 });
 
 describe('guide dashboard reads', () => {
+  beforeAll(async () => {
+    const blocked = await request(app).get(`/api/v1/guides/${guideProfileId}/earnings`).set(auth(guideToken));
+    expect(blocked.status).toBe(403);
+    const publicList = await request(app).get('/api/v1/guides');
+    expect(publicList.body.data.some((row: { id: string }) => row.id === guideProfileId)).toBe(false);
+    await prisma.guideProfile.update({ where: { id: guideProfileId }, data: { licenseReviewStatus: 'APPROVED' } });
+    expect((await request(app).get(`/api/v1/guides/${guideProfileId}/earnings`).set(auth(guideToken))).status).toBe(403);
+    await prisma.guideProfile.update({ where: { id: guideProfileId }, data: { verifiedStatus: 'VERIFIED' } });
+  });
   it('serves every panel the screen fetches on mount', async () => {
     for (const path of ['earnings', 'packages', 'reels', 'live-status', 'leads']) {
       const res = await request(app).get(`/api/v1/guides/${guideProfileId}/${path}`).set(auth(guideToken));
@@ -243,13 +252,11 @@ describe('what the traveller side sees', () => {
     expect(row).toBeDefined();
   });
 
-  it('does not present an unverified guide as verified', async () => {
-    // The applicant above is PENDING. Whatever the public row says about
-    // trust must not contradict that — a traveller picks a guide on it.
+  it('reflects the completed approval without inventing a verified display name', async () => {
     const res = await request(app).get('/api/v1/guides');
     const row = res.body.data.find((g: { id: string }) => g.id === guideProfileId);
     expect(row.name).not.toMatch(/verified/i);
-    expect(row.verifiedStatus).toBe('PENDING');
+    expect(row.verifiedStatus).toBe('VERIFIED');
     expect(row.reviewCount).toBe(0);
   });
 
@@ -390,7 +397,7 @@ describe('leads are demand signals, not dossiers on travellers', () => {
       expect(list.status).toBe(200);
       expect(list.body.data).toHaveLength(1);
       expect(list.body.data[0].amount).toBe('7900.00');
-      expect(list.body.data[0].guideVerifiedStatus).toBe('PENDING');
+      expect(list.body.data[0].guideVerifiedStatus).toBe('VERIFIED');
       expect(list.body.data[0].guideRating).toBeNull();
       expect(list.body.data[0].guideReviewCount).toBe(0);
     });

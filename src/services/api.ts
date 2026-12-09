@@ -349,11 +349,24 @@ export type ManualPayoutAction =
 
 export type PaymentAdminFilter = 'ALL' | 'NEW' | 'OPEN_PAYOUTS' | 'SENT' | 'RECEIVED' | 'REFUNDED' | 'UNCAPTURED';
 
+export type DemoEntityType = 'TRIP' | 'USER' | 'GUIDE' | 'TRIP_BOOKING' | 'GUIDE_BOOKING' | 'DESTINATION' | 'STORY' | 'APP_COMPONENT';
+export interface DemoUserOption { id: string; name: string; email: string | null; phoneNumber: string | null; avatarUrl: string | null }
+export interface AdminDemoAccess {
+  entityType: DemoEntityType; entityId: string; demoMode: boolean; updatedAt: string | null; users: DemoUserOption[];
+}
+export type AdminDemoUserSearch = DemoUserOption;
+export interface AdminDemoComponent {
+  entityType: 'APP_COMPONENT'; entityId: string; title: string; demoMode: boolean; updatedAt: string | null; authorizedUserCount: number;
+}
+
 type PaymentAdminPerson = { id: string; name: string; email: string | null; phone: string | null };
 
 export interface PaymentAdminRow {
   id: string;
   bookingId: string;
+  demoMode: boolean;
+  demoAuthorizedUserCount: number;
+  demoUpdatedAt: string | null;
   current: boolean;
   tripId: string;
   tripName: string;
@@ -1267,7 +1280,8 @@ export const apiService = {
     return request('/payouts/admin/destinations', { isolatedToken: token });
   },
 
-  async saveAdminTrendingDestination(token: string, data: Omit<import('@/types/api').AdminTrendingDestination, 'featured' | 'id' | 'rank' | 'updatedAt'>,
+  async saveAdminTrendingDestination(token: string, data: Omit<import('@/types/api').AdminTrendingDestination,
+    'featured' | 'id' | 'rank' | 'updatedAt' | 'demoMode' | 'demoAuthorizedUserCount' | 'demoUpdatedAt'>,
     current?: Pick<import('@/types/api').AdminTrendingDestination, 'id' | 'updatedAt'>): Promise<unknown> {
     return request(current ? `/payouts/admin/destinations/${current.id}` : '/payouts/admin/destinations', {
       isolatedToken: token, method: current ? 'PUT' : 'POST', noRetry: true,
@@ -1404,7 +1418,7 @@ export const apiService = {
 
   async getAdminDirectory(token: string, section: 'users' | 'organizers' | 'trips' | 'guides', search: string, after?: string): Promise<{
     next: string | null;
-    items: { id: string; title: string; fields: Record<string, unknown> }[];
+    items: { id: string; title: string; fields: Record<string, unknown>; demoMode: boolean; demoAuthorizedUserCount: number; demoUpdatedAt: string | null }[];
   } | null> {
     const params = new URLSearchParams({ section, search });
     if (after) params.set('after', after);
@@ -1420,6 +1434,27 @@ export const apiService = {
   async approveAdminGuide(token: string, guideId: string): Promise<{ id: string; verifiedStatus: string } | null> {
     return request(`/payouts/admin/guides/${guideId}/guide/approve`, {
       isolatedToken: token, method: 'POST', body: JSON.stringify({ decision: 'APPROVED' }),
+    });
+  },
+
+  async getAdminDemoAccess(token: string, entityType: DemoEntityType, entityId: string): Promise<AdminDemoAccess | null> {
+    return request(`/payouts/admin/demo/${entityType}/${entityId}`, { isolatedToken: token });
+  },
+
+  async getAdminDemoComponents(token: string): Promise<AdminDemoComponent[] | null> {
+    return request('/payouts/admin/demo/components', { isolatedToken: token });
+  },
+
+  async searchAdminDemoUsers(token: string, search: string): Promise<AdminDemoUserSearch[] | null> {
+    const params = new URLSearchParams({ search });
+    return request(`/payouts/admin/demo/users?${params}`, { isolatedToken: token });
+  },
+
+  async saveAdminDemoAccess(token: string, entityType: DemoEntityType, entityId: string, data: {
+    demoMode: boolean; userIds: string[]; expectedUpdatedAt: string | null;
+  }): Promise<AdminDemoAccess | null> {
+    return request(`/payouts/admin/demo/${entityType}/${entityId}`, {
+      isolatedToken: token, method: 'PUT', body: JSON.stringify(data),
     });
   },
 

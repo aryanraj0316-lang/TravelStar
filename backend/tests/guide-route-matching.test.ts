@@ -54,6 +54,7 @@ async function createGuideWithZones(
     });
   expect(profileRes.status).toBeLessThan(300);
   const guideProfileId = profileRes.body.data.id;
+  await prisma.guideProfile.update({ where: { id: guideProfileId }, data: { verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
   createdGuideProfileIds.push(guideProfileId);
 
   for (const zone of zones) {

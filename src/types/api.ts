@@ -202,6 +202,9 @@ export interface AdminTrendingDestination extends Destination {
   description: string;
   specialties: { icon: string; title: string; desc: string }[];
   updatedAt: string;
+  demoMode: boolean;
+  demoAuthorizedUserCount: number;
+  demoUpdatedAt: string | null;
 }
 
 // Matches backend/prisma/schema.prisma's WeatherLocation model exactly —

@@ -10,6 +10,7 @@ import {
   runMediaErasureJobs,
   migrateLegacyChatMedia,
   advancePrivateChatMigration,
+  removeUnsentChatAttachments,
 } from '../src/services/privacy-maintenance';
 import { eraseUserObjects, eraseLegacyChatObject } from '../src/lib/object-storage';
 import { uniqueTestPhone } from './test-phone';
@@ -203,6 +204,21 @@ test('private photos require current room membership; public uploads and cross-u
   expect(upload.body.data.mediaUrl).toMatch(/^chat-private:/);
   const id = upload.body.data.mediaUrl.split(':')[1];
   const endpoint = `/api/v1/chats/attachments/${id}`;
+  const bytes = Buffer.from(png, 'base64');
+  await prisma.chatAttachment.createMany({
+    data: Array.from({ length: 9 }, () => ({ ownerId: owner.id, chatRoomId: room.id, contentType: 'image/png', bytes })),
+  });
+  const overLimit = await request(app).post('/api/v1/chats/attachments').set('Authorization', bearer(owner.token))
+    .send({ chatRoomId: room.id, contentType: 'image/png', base64: png });
+  expect(overLimit.status).toBe(429);
+  const old = new Date(Date.now() - 2 * 86_400_000);
+  const [draft, attached] = await Promise.all([
+    prisma.chatAttachment.create({ data: { ownerId: owner.id, chatRoomId: room.id, contentType: 'image/png', bytes, createdAt: old } }),
+    prisma.chatAttachment.create({ data: { ownerId: owner.id, chatRoomId: room.id, contentType: 'image/png', bytes, createdAt: old, attachedAt: old } }),
+  ]);
+  await removeUnsentChatAttachments();
+  expect(await prisma.chatAttachment.findUnique({ where: { id: draft.id }, select: { id: true } })).toBeNull();
+  expect(await prisma.chatAttachment.findUnique({ where: { id: attached.id }, select: { id: true } })).not.toBeNull();
   expect((await request(app).get(endpoint)).status).toBe(401);
   expect((await request(app).get(endpoint).set('Authorization', bearer(stranger.token))).status).toBe(404);
   const read = await request(app).get(endpoint).set('Authorization', bearer(member.token));
@@ -271,6 +287,8 @@ test('location sharing and Stop Live remove positions and block stale or concurr
     data: {
       userId: guide.id,
       licenseNumber: randomUUID(),
+      verifiedStatus: 'VERIFIED',
+      licenseReviewStatus: 'APPROVED',
       experienceYears: 1,
       expertisePlaces: [],
       languagesSpoken: [],

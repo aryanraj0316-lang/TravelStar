@@ -15,8 +15,32 @@ import { computeBalances, paiseToRupeeString, rupeesToPaise, settle } from '../.
 import { env } from '../../config/env';
 import { createTripCoverUploadUrl, ObjectStorageNotConfiguredError } from '../../lib/object-storage';
 import { sendPushToUsers } from '../../lib/push';
+import { canAccessDemoChatRoom, canAccessDemoComponent, canAccessDemoEntity, demoReviewVisibilityWhere, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
+
+async function gateTripDemoAccess(req: import('express').Request, res: import('express').Response, tripId: string, next: () => void) {
+  const userId = req.user?.id ?? null;
+  const admin = isDemoAdministrator(req);
+  if (!(await canAccessDemoComponent('trip.publicListings', userId, admin))) {
+    return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
+  }
+  const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { id: true, creatorId: true } });
+  if (!trip) return next();
+  if (!(await canAccessDemoEntity('TRIP', tripId, userId, admin)) ||
+      !(await canAccessDemoEntity('USER', trip.creatorId, userId, admin))) {
+    return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
+  }
+  return next();
+}
+
+router.param('id', (req, res, next, id) => {
+  void gateTripDemoAccess(req, res, id, next).catch(next);
+});
+
+router.param('tripId', (req, res, next, id) => {
+  void gateTripDemoAccess(req, res, id, next).catch(next);
+});
 
 /** Same heuristic used everywhere a Trip needs a display category/travelStyle
  * derived from its name — there is no dedicated column for this, so this is
@@ -147,7 +171,18 @@ router.get('/', async (req, res) => {
   const pageSize = Math.min(MAX_PAGE_SIZE, parsed.data.limit ?? DEFAULT_PAGE_SIZE);
 
   try {
-    const where: Record<string, unknown> = { status: { not: 'CANCELLED' } };
+    if (!(await canAccessDemoComponent('trip.publicListings', tokenUserId, isDemoAdministrator(req)))) {
+      return res.status(200).json({ ok: true, data: [], meta: { cursor: undefined } });
+    }
+    const [hiddenTrips, hiddenUsers] = await Promise.all([
+      hiddenDemoEntityIds('TRIP', tokenUserId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('USER', tokenUserId, isDemoAdministrator(req)),
+    ]);
+    const where: Record<string, unknown> = {
+      status: { not: 'CANCELLED' },
+      id: { notIn: hiddenTrips },
+      creatorId: { notIn: hiddenUsers },
+    };
     if (category && category !== 'All') {
       where.category = { equals: category, mode: 'insensitive' };
     }
@@ -259,6 +294,9 @@ router.get('/nearby', async (req, res) => {
   const stateFilter = state?.trim().toLowerCase();
 
   try {
+    if (!(await canAccessDemoComponent('trip.publicListings', tokenUserId, isDemoAdministrator(req)))) {
+      return res.status(200).json({ ok: true, data: [] });
+    }
     // A radius search is bounded in the database first: the box always
     // contains the circle, so this narrows the scan on the
     // (latitude, longitude) index without ever excluding a trip the exact
@@ -267,11 +305,17 @@ router.get('/nearby', async (req, res) => {
     // can place them — rows created before Trip carried coordinates.
     const box = origin && radiusKm !== undefined ? boundingBox(origin, radiusKm) : null;
 
+    const [hiddenTrips, hiddenUsers] = await Promise.all([
+      hiddenDemoEntityIds('TRIP', tokenUserId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('USER', tokenUserId, isDemoAdministrator(req)),
+    ]);
     const dbTrips = await prisma.trip.findMany({
       where: {
         privacy: 'PUBLIC',
         status: 'ACTIVE',
         endDate: { gte: new Date() },
+        id: { notIn: hiddenTrips },
+        creatorId: { notIn: hiddenUsers },
         ...(box
           ? {
               OR: [
@@ -376,9 +420,13 @@ router.get('/nearby', async (req, res) => {
 router.get('/mine', async (req, res) => {
   const userId = requireUserId(req);
   try {
+    const hiddenTrips = await hiddenDemoEntityIds('TRIP', userId, isDemoAdministrator(req));
+    const hiddenUsers = await hiddenDemoEntityIds('USER', userId, isDemoAdministrator(req));
     const trips = await prisma.trip.findMany({
       where: {
         status: { not: 'CANCELLED' },
+        id: { notIn: hiddenTrips },
+        creatorId: { notIn: hiddenUsers },
         OR: [{ creatorId: userId }, { members: { some: { userId } } }],
       },
       include: { ...TRIP_INCLUDE, members: { where: { userId } } },
@@ -436,6 +484,14 @@ router.get('/:id', async (req, res) => {
     if (!t || t.status === 'CANCELLED') {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found' } });
     }
+    const admin = isDemoAdministrator(req);
+    const [canSeeGuides, hiddenGuides, hiddenUsers] = await Promise.all([
+      canAccessDemoComponent('guide.publicListings', tokenUserId, admin),
+      hiddenDemoEntityIds('GUIDE', tokenUserId, admin),
+      hiddenDemoEntityIds('USER', tokenUserId, admin),
+    ]);
+    const hiddenGuideIds = new Set(hiddenGuides);
+    const hiddenGuideUserIds = new Set(hiddenUsers);
     return res.status(200).json({
       ok: true,
       data: {
@@ -455,7 +511,9 @@ router.get('/:id', async (req, res) => {
           activities: s.activities,
           latitude: s.latitude,
           longitude: s.longitude,
-          assignedGuides: s.assignedGuides.map((g) => ({
+          assignedGuides: s.assignedGuides
+            .filter((g) => canSeeGuides && !hiddenGuideIds.has(g.guideProfileId) && !hiddenGuideUserIds.has(g.guideProfile.userId))
+            .map((g) => ({
             guideProfileId: g.guideProfileId,
             name: g.guideProfile.user.profile
               ? `${g.guideProfile.user.profile.firstName} ${g.guideProfile.user.profile.lastName}`.trim()
@@ -507,7 +565,17 @@ router.get('/:id/matching-guides', async (req, res) => {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
     }
 
-    const guides = await findGuidesForRoute(route.waypoints);
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    let guides: Awaited<ReturnType<typeof findGuidesForRoute>> = [];
+    if (await canAccessDemoComponent('guide.publicListings', userId, admin)) {
+      const [hiddenGuideIds, hiddenUserIds, reviewWhere] = await Promise.all([
+        hiddenDemoEntityIds('GUIDE', userId, admin),
+        hiddenDemoEntityIds('USER', userId, admin),
+        demoReviewVisibilityWhere(userId, admin),
+      ]);
+      guides = await findGuidesForRoute(route.waypoints, { hiddenGuideIds, hiddenUserIds, reviewWhere });
+    }
 
     return res.status(200).json({
       ok: true,
@@ -566,7 +634,10 @@ router.get('/:id/inquiries', async (req, res) => {
         messages: { orderBy: { createdAt: 'desc' }, take: 10 },
       },
     });
-    if (rooms.length === 0) {
+    const roomVisibility = await Promise.all(rooms.map((room) =>
+      canAccessDemoChatRoom(room.id, userId, isDemoAdministrator(req))));
+    const visibleRooms = rooms.filter((_, index) => roomVisibility[index]);
+    if (visibleRooms.length === 0) {
       return res.status(200).json({ ok: true, data: [] });
     }
 
@@ -576,7 +647,7 @@ router.get('/:id/inquiries', async (req, res) => {
       prisma.message.groupBy({
         by: ['chatRoomId'],
         where: {
-          chatRoomId: { in: rooms.map((r) => r.id) },
+          chatRoomId: { in: visibleRooms.map((r) => r.id) },
           senderId: { not: userId },
           isSystem: false,
           readBy: { none: { userId } },
@@ -584,7 +655,7 @@ router.get('/:id/inquiries', async (req, res) => {
         _count: { chatRoomId: true },
       }),
       prisma.joinRequest.findMany({
-        where: { tripId, userId: { in: rooms.map((r) => r.inquiryUserId!).filter(Boolean) } },
+        where: { tripId, userId: { in: visibleRooms.map((r) => r.inquiryUserId!).filter(Boolean) } },
         select: { userId: true, status: true },
       }),
     ]);
@@ -592,7 +663,7 @@ router.get('/:id/inquiries', async (req, res) => {
     const unreadByRoom = new Map(unreadRows.map((u) => [u.chatRoomId, u._count.chatRoomId]));
     const requestByUser = new Map(joinRequests.map((j) => [j.userId, j.status]));
 
-    const data = rooms
+    const data = visibleRooms
       .map((room) => {
         const profile = room.inquiryUser?.profile;
         const lastMsg = room.messages[0];
@@ -645,14 +716,17 @@ router.get('/mine/enquiries-summary', async (req, res) => {
       where: { inquiryTripId: { in: myTrips.map((t) => t.id) } },
       select: { id: true, inquiryTripId: true },
     });
-    if (rooms.length === 0) {
+    const roomVisibility = await Promise.all(rooms.map((room) =>
+      canAccessDemoChatRoom(room.id, userId, isDemoAdministrator(req))));
+    const visibleRooms = rooms.filter((_, index) => roomVisibility[index]);
+    if (visibleRooms.length === 0) {
       return res.status(200).json({ ok: true, data: { totalUnread: 0, trips: [] } });
     }
 
     const unreadRows = await prisma.message.groupBy({
       by: ['chatRoomId'],
       where: {
-        chatRoomId: { in: rooms.map((r) => r.id) },
+        chatRoomId: { in: visibleRooms.map((r) => r.id) },
         senderId: { not: userId },
         isSystem: false,
         readBy: { none: { userId } },
@@ -662,7 +736,7 @@ router.get('/mine/enquiries-summary', async (req, res) => {
     const unreadByRoom = new Map(unreadRows.map((u) => [u.chatRoomId, u._count.chatRoomId]));
 
     const byTrip = new Map<string, number>();
-    for (const room of rooms) {
+    for (const room of visibleRooms) {
       const unread = unreadByRoom.get(room.id) ?? 0;
       if (unread === 0 || !room.inquiryTripId) continue;
       byTrip.set(room.inquiryTripId, (byTrip.get(room.inquiryTripId) ?? 0) + unread);
@@ -768,6 +842,9 @@ router.post('/:id/timeline/:stopId/guide', async (req, res) => {
   const userId = requireUserId(req);
 
   try {
+    if (!(await canAccessDemoComponent('guide.publicListings', userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide not found.' } });
+    }
     const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { creatorId: true } });
     if (!trip) {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
@@ -781,8 +858,12 @@ router.post('/:id/timeline/:stopId/guide', async (req, res) => {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Checkpoint not found on this trip.' } });
     }
 
-    const guide = await prisma.guideProfile.findUnique({ where: { id: guideProfileId }, select: { id: true } });
+    const guide = await prisma.guideProfile.findUnique({ where: { id: guideProfileId }, select: { id: true, userId: true } });
     if (!guide) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide not found.' } });
+    }
+    if (!(await canAccessDemoEntity('GUIDE', guide.id, userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('USER', guide.userId, userId, isDemoAdministrator(req)))) {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide not found.' } });
     }
 
@@ -810,12 +891,21 @@ router.delete('/:id/timeline/:stopId/guide/:guideProfileId', async (req, res) =>
   const userId = requireUserId(req);
 
   try {
+    if (!(await canAccessDemoComponent('guide.publicListings', userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide not found.' } });
+    }
     const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { creatorId: true } });
     if (!trip) {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
     }
     if (trip.creatorId !== userId) {
       return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Only this trip\'s organizer can remove a checkpoint guide.' } });
+    }
+
+    const guide = await prisma.guideProfile.findUnique({ where: { id: guideProfileId }, select: { id: true, userId: true } });
+    if (!guide || !(await canAccessDemoEntity('GUIDE', guideProfileId, userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('USER', guide.userId, userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide not found.' } });
     }
 
     await prisma.tripTimelineStopGuide.deleteMany({
@@ -1140,18 +1230,35 @@ router.patch('/:id', async (req, res) => {
       return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Only the organizer can edit this trip.' } });
     }
 
-    await saveOrganizerAgreement(prisma, tripId, userId, parsed.data.organizerAgreement);
+    const updated = await prisma.$transaction(async (tx) => {
+      const [locked] = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Trip" WHERE "id" = ${tripId} FOR UPDATE`;
+      if (!locked) return null;
+      const payment = await tx.joinRequest.findFirst({
+        where: {
+          tripId,
+          status: { in: ['PAYMENT_PENDING', 'PAYMENT_COMPLETED', 'ALLOCATION_PENDING', 'CONFIRMED'] },
+          OR: [
+            { paymentOrder: { status: 'PENDING' } },
+            { paymentOrders: { some: { status: 'CAPTURED' } } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (payment) return null;
 
-    const updated = await prisma.trip.update({
-      where: { id: tripId },
-      data: {
-        ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
-        ...(parsed.data.description !== undefined ? { description: parsed.data.description } : {}),
-        ...(parsed.data.meetingPoint !== undefined ? { meetingPoint: parsed.data.meetingPoint } : {}),
-        ...(parsed.data.budget !== undefined ? { budget: parsed.data.budget } : {}),
-      },
-      include: TRIP_INCLUDE,
+      await saveOrganizerAgreement(tx, tripId, userId, parsed.data.organizerAgreement);
+      return tx.trip.update({
+        where: { id: tripId },
+        data: {
+          ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+          ...(parsed.data.description !== undefined ? { description: parsed.data.description } : {}),
+          ...(parsed.data.meetingPoint !== undefined ? { meetingPoint: parsed.data.meetingPoint } : {}),
+          ...(parsed.data.budget !== undefined ? { budget: parsed.data.budget } : {}),
+        },
+        include: TRIP_INCLUDE,
+      });
     });
+    if (!updated) return res.status(409).json({ ok: false, error: { code: 'CONFLICT', message: 'Trip details are locked while a paid booking or checkout is active.' } });
 
     return res.status(200).json({ ok: true, data: mapTrip(updated, userId) });
   } catch (err) {
@@ -1177,8 +1284,22 @@ router.post('/recommendations', async (req, res) => {
   }
 
   try {
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoComponent('trip.publicListings', userId, admin))) {
+      return res.status(200).json({ ok: true, data: [] });
+    }
+    const [hiddenTrips, hiddenUsers, safety] = await Promise.all([
+      hiddenDemoEntityIds('TRIP', userId, admin),
+      hiddenDemoEntityIds('USER', userId, admin),
+      safetySets(userId ?? undefined),
+    ]);
     const dbTrips = await prisma.trip.findMany({
-      where: { availableSeats: { gt: 0 }, privacy: 'PUBLIC', status: 'ACTIVE', creatorId: { notIn: [...(await safetySets(req.user?.id)).users] }, id: { notIn: [...(await safetySets(req.user?.id)).content] } },
+      where: {
+        availableSeats: { gt: 0 }, privacy: 'PUBLIC', status: 'ACTIVE',
+        creatorId: { notIn: [...new Set([...safety.users, ...hiddenUsers])] },
+        id: { notIn: [...new Set([...safety.content, ...hiddenTrips])] },
+      },
       take: 100,
     });
     const groups = dbTrips.map((t) => ({
@@ -1242,6 +1363,7 @@ router.post('/:id/midway-join', async (req, res) => {
 // Get trip members by trip ID
 router.get('/:id/members', async (req, res) => {
   const { id } = req.params;
+  const callerId = requireUserId(req);
   try {
     const trip = await prisma.trip.findUnique({
       where: { id },
@@ -1254,6 +1376,29 @@ router.get('/:id/members', async (req, res) => {
     if (!trip) {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found' } });
     }
+
+    const organizer = trip.creatorId === callerId;
+    const member = trip.members.some((entry) => entry.userId === callerId);
+    const awaitingAllocation = !organizer && !member && await prisma.joinRequest.findFirst({
+      where: { tripId: id, userId: callerId, status: { in: ['PAYMENT_COMPLETED', 'ALLOCATION_PENDING'] } },
+      select: { id: true },
+    });
+    if (!organizer && !member && !awaitingAllocation) {
+      return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'The roster is available to people booked on this trip.' } });
+    }
+
+    const [hiddenUsers, hiddenBookings] = await Promise.all([
+      hiddenDemoEntityIds('USER', callerId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('TRIP_BOOKING', callerId, isDemoAdministrator(req)),
+    ]);
+    const hiddenBookingUsers = hiddenBookings.length
+      ? await prisma.joinRequest.findMany({
+          where: { tripId: id, id: { in: hiddenBookings } },
+          select: { userId: true },
+        })
+      : [];
+    const hiddenRosterUsers = new Set([...hiddenUsers, ...hiddenBookingUsers.map((booking) => booking.userId)]);
+    const visibleMembers = trip.members.filter((entry) => !hiddenRosterUsers.has(entry.userId));
 
     const creatorName = trip.creator.profile
       ? `${trip.creator.profile.firstName} ${trip.creator.profile.lastName}`.trim()
@@ -1280,7 +1425,8 @@ router.get('/:id/members', async (req, res) => {
       companionOf: null as string | null,
     };
 
-    const memberItems = trip.members.map((m) => {
+    const memberItems = visibleMembers.map((m) => {
+      const canViewAllocation = organizer || m.userId === callerId;
       const name = m.user.profile
         ? `${m.user.profile.firstName} ${m.user.profile.lastName}`.trim()
         : m.user.email
@@ -1296,9 +1442,9 @@ router.get('/:id/members', async (req, res) => {
         isCreator: false,
         // docs/REMEDIATION.md §8.6 — real roster state, replacing what used
         // to be client-only useState reset on every refetch.
-        checkedIn: m.checkedInAt !== null,
-        roomAllocated: m.roomAllocated,
-        seatAllocated: m.seatAllocated,
+        checkedIn: canViewAllocation ? m.checkedInAt !== null : null,
+        roomAllocated: canViewAllocation ? m.roomAllocated : null,
+        seatAllocated: canViewAllocation ? m.seatAllocated : null,
         // How many seats this one person booked, themselves included. A
         // Family Connect / midway join books for a party, and the extra
         // seats belong to people who have no account of their own yet.
@@ -1315,7 +1461,7 @@ router.get('/:id/members', async (req, res) => {
     // the availableSeats arithmetic. One entry per unjoined companion, so
     // every roster that walks this list shows them without having to know
     // how party bookings work.
-    const companionItems = trip.members.flatMap((m) => {
+    const companionItems = visibleMembers.flatMap((m) => {
       const extraSeats = Math.max(0, (m.partySize ?? 1) - 1);
       if (extraSeats === 0) return [];
       const bookerName = m.user.profile
@@ -1516,6 +1662,9 @@ router.get('/:tripId/quotes', async (req, res) => {
   const userId = requireUserId(req);
   const { tripId } = req.params;
   try {
+    if (!(await canAccessDemoComponent('guide.publicListings', userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide listings not found.' } });
+    }
     const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { creatorId: true } });
     if (!trip) {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found' } });
@@ -1526,19 +1675,36 @@ router.get('/:tripId/quotes', async (req, res) => {
         .json({ ok: false, error: { code: 'FORBIDDEN', message: 'Only the trip organizer can see quotes.' } });
     }
 
+    const [hiddenGuides, hiddenUsers, reviewVisibility] = await Promise.all([
+      hiddenDemoEntityIds('GUIDE', userId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('USER', userId, isDemoAdministrator(req)),
+      demoReviewVisibilityWhere(userId, isDemoAdministrator(req)),
+    ]);
     const quotes = await prisma.guideQuote.findMany({
       where: { tripId },
       orderBy: [{ status: 'asc' }, { amount: 'asc' }],
       include: {
         guide: {
-          include: { user: { include: { profile: true } }, _count: { select: { reviews: true } } },
+          include: { user: { include: { profile: true } } },
         },
       },
     });
+    const visibleQuotes = quotes.filter((quote) =>
+      !hiddenGuides.includes(quote.guideProfileId) && !hiddenUsers.includes(quote.guide.userId));
+    const visibleGuideIds = [...new Set(visibleQuotes.map((quote) => quote.guideProfileId))];
+    const reviewStats = visibleGuideIds.length
+      ? await prisma.review.groupBy({
+          by: ['guideProfileId'],
+          where: { AND: [reviewVisibility, { guideProfileId: { in: visibleGuideIds } }] },
+          _avg: { rating: true },
+          _count: { _all: true },
+        })
+      : [];
+    const reviewStatsByGuide = new Map(reviewStats.map((stats) => [stats.guideProfileId, stats]));
 
     return res.status(200).json({
       ok: true,
-      data: quotes.map((q) => ({
+      data: visibleQuotes.map((q) => ({
         id: q.id,
         guideProfileId: q.guideProfileId,
         guideName: q.guide.user?.profile?.firstName
@@ -1546,8 +1712,8 @@ router.get('/:tripId/quotes', async (req, res) => {
           : null,
         guideAvatar: q.guide.user?.profile?.avatarUrl ?? null,
         guideVerifiedStatus: q.guide.verifiedStatus,
-        guideRating: q.guide.rating,
-        guideReviewCount: q.guide._count.reviews,
+        guideRating: reviewStatsByGuide.get(q.guideProfileId)?._avg.rating ?? null,
+        guideReviewCount: reviewStatsByGuide.get(q.guideProfileId)?._count._all ?? 0,
         guideExperienceYears: q.guide.experienceYears,
         guideLanguages: q.guide.languagesSpoken,
         amount: q.amount.toFixed(2),
@@ -1567,6 +1733,9 @@ const quoteDecisionSchema = z.object({ status: z.enum(['ACCEPTED', 'DECLINED']) 
 router.post('/:tripId/quotes/:quoteId/status', async (req, res) => {
   const userId = requireUserId(req);
   const { tripId, quoteId } = req.params;
+  if (!(await canAccessDemoComponent('guide.publicListings', userId, isDemoAdministrator(req)))) {
+    return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'That quote is gone.' } });
+  }
   const parsed = quoteDecisionSchema.safeParse(req.body);
   if (!parsed.success) {
     return res
@@ -1590,6 +1759,10 @@ router.post('/:tripId/quotes/:quoteId/status', async (req, res) => {
       include: { guide: { select: { userId: true } } },
     });
     if (!quote || quote.tripId !== tripId) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'That quote is gone.' } });
+    }
+    if (!(await canAccessDemoEntity('GUIDE', quote.guideProfileId, userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('USER', quote.guide.userId, userId, isDemoAdministrator(req)))) {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'That quote is gone.' } });
     }
     if (quote.status !== 'PENDING') {
@@ -1884,6 +2057,7 @@ function validateCustomShares(
 async function assertTripParticipant(
   tripId: string,
   userId: string,
+  administrator = false,
 ): Promise<{ ok: true; participants: TripParticipant[]; me: TripParticipant } | { ok: false; status: number; code: string; message: string }> {
   const participants = await loadTripParticipants(tripId);
   if (!participants) {
@@ -1892,6 +2066,19 @@ async function assertTripParticipant(
   const me = participants.find((p) => p.userId === userId);
   if (!me) {
     return { ok: false, status: 403, code: 'FORBIDDEN', message: 'You are not on this trip.' };
+  }
+  if (!administrator) {
+    const [hiddenUsers, hiddenBookings] = await Promise.all([
+      hiddenDemoEntityIds('USER', userId),
+      hiddenDemoEntityIds('TRIP_BOOKING', userId),
+    ]);
+    const hiddenBookingUsers = hiddenBookings.length
+      ? await prisma.joinRequest.findMany({ where: { tripId, id: { in: hiddenBookings } }, select: { userId: true } })
+      : [];
+    const hiddenParticipantIds = new Set([...hiddenUsers, ...hiddenBookingUsers.map((booking) => booking.userId)]);
+    if (participants.some((participant) => hiddenParticipantIds.has(participant.userId))) {
+      return { ok: false, status: 404, code: 'TRIP_NOT_FOUND', message: 'Trip not found.' };
+    }
   }
   return { ok: true, participants, me };
 }
@@ -1909,7 +2096,7 @@ router.get('/:tripId/expenses', async (req, res) => {
   const userId = requireUserId(req);
   const { tripId } = req.params;
   try {
-    const access = await assertTripParticipant(tripId!, userId);
+    const access = await assertTripParticipant(tripId!, userId, isDemoAdministrator(req));
     if (!access.ok) {
       return res.status(access.status).json({ ok: false, error: { code: access.code, message: access.message } });
     }
@@ -2026,7 +2213,7 @@ router.post('/:tripId/expenses', async (req, res) => {
     });
   }
   try {
-    const access = await assertTripParticipant(tripId!, userId);
+    const access = await assertTripParticipant(tripId!, userId, isDemoAdministrator(req));
     if (!access.ok) {
       return res.status(access.status).json({ ok: false, error: { code: access.code, message: access.message } });
     }
@@ -2085,7 +2272,7 @@ router.patch('/:tripId/expenses/:expenseId', async (req, res) => {
   }
 
   try {
-    const access = await assertTripParticipant(tripId!, userId);
+    const access = await assertTripParticipant(tripId!, userId, isDemoAdministrator(req));
     if (!access.ok) {
       return res.status(access.status).json({ ok: false, error: { code: access.code, message: access.message } });
     }
@@ -2156,7 +2343,7 @@ router.delete('/:tripId/expenses/:expenseId', async (req, res) => {
   const userId = requireUserId(req);
   const { tripId, expenseId } = req.params;
   try {
-    const access = await assertTripParticipant(tripId!, userId);
+    const access = await assertTripParticipant(tripId!, userId, isDemoAdministrator(req));
     if (!access.ok) {
       return res.status(access.status).json({ ok: false, error: { code: access.code, message: access.message } });
     }

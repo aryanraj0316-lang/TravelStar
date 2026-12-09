@@ -56,6 +56,7 @@ beforeAll(async () => {
     });
   expect(profile.status).toBe(201);
   guideProfileId = profile.body.data.id;
+  await prisma.guideProfile.update({ where: { id: guideProfileId }, data: { verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
 
   const pkg = await request(app)
     .post(`/api/v1/guides/${guideProfileId}/packages`)
@@ -83,7 +84,7 @@ describe('a traveller can find and book a guide', () => {
     const row = res.body.data.find((g: { id: string }) => g.id === guideProfileId);
     expect(row).toBeDefined();
     expect(row.dailyRate).toBe('3000');
-    expect(row.verifiedStatus).toBe('PENDING');
+    expect(row.verifiedStatus).toBe('VERIFIED');
     expect(row.rating).toBeNull();
   });
 
@@ -201,6 +202,10 @@ describe('earnings stop being zero by construction', () => {
   });
 
   it('counts a completed trip once the guide marks it delivered', async () => {
+    const early = await request(app).post(`/api/v1/bookings/${bookingId}/status`)
+      .set(auth(guide.token)).send({ status: 'COMPLETED' });
+    expect(early.status).toBe(409);
+    await prisma.booking.update({ where: { id: bookingId }, data: { travelDate: new Date(Date.now() - 2 * 86_400_000) } });
     const done = await request(app)
       .post(`/api/v1/bookings/${bookingId}/status`)
       .set(auth(guide.token))

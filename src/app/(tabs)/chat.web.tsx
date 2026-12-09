@@ -1730,7 +1730,18 @@ function ChatScreen() {
   };
   const [replyingToMessage, setReplyingToMessage] = useState<CustomMessage | null>(null);
   const [selectedMessageForOptions, setSelectedMessageForOptions] = useState<CustomMessage | null>(null);
-  useEffect(() => eventBus.on('safetyChanged', () => { setTripMessages({}); setInboxRooms([]); setSelectedTripId(''); }), []);
+  useEffect(() => {
+    const clearRestrictedChat = () => {
+      setTripMessages({});
+      setInboxRooms([]);
+      setDbMembers([]);
+      setSelectedTripId('');
+      setSelectedRoomId(null);
+    };
+    const unsubSafety = eventBus.on('safetyChanged', clearRestrictedChat);
+    const unsubDemo = eventBus.on('demoVisibilityChanged', clearRestrictedChat);
+    return () => { unsubSafety(); unsubDemo(); };
+  }, []);
   const [messageInfoOpen, setMessageInfoOpen] = useState(false);
   const [messageInfoRows, setMessageInfoRows] = useState<MessageAudienceEntry[] | null>(null);
   const [messageInfoLoading, setMessageInfoLoading] = useState(false);

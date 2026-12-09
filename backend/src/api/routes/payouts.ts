@@ -12,8 +12,50 @@ import { upiIdSchema } from '../../lib/upi';
 import { parseStoredTravellerDetails } from '../../lib/traveller-details';
 import { remoteMediaUrl } from '../../lib/validators';
 import { invalidateTrendingDestinations } from './destinations';
+import { DEMO_COMPONENTS, DEMO_COMPONENT_LABELS, DEMO_ENTITY_TYPES, type DemoEntityType } from '../../services/demo-visibility';
+import { assertDemoMediaPrivate } from '../../services/media-access';
 
 const router = Router();
+
+const demoEntityTypeSchema = z.enum(DEMO_ENTITY_TYPES);
+const demoUserSearchSchema = z.object({ search: z.string().trim().max(120).default('') });
+const demoUpdateSchema = z.object({
+  demoMode: z.boolean(),
+  userIds: z.array(z.string().uuid()).max(500).default([]),
+  expectedUpdatedAt: z.string().datetime().nullable().optional(),
+});
+
+function demoFail(res: import('express').Response, status: number, code: string, message: string) {
+  return fail(res, status, code, message);
+}
+
+async function demoEntityExists(entityType: DemoEntityType, entityId: string): Promise<boolean> {
+  switch (entityType) {
+    case 'TRIP': return Boolean(await prisma.trip.findUnique({ where: { id: entityId }, select: { id: true } }));
+    case 'USER': return Boolean(await prisma.user.findUnique({ where: { id: entityId }, select: { id: true } }));
+    case 'GUIDE': return Boolean(await prisma.guideProfile.findUnique({ where: { id: entityId }, select: { id: true } }));
+    case 'TRIP_BOOKING': return Boolean(await prisma.joinRequest.findUnique({ where: { id: entityId }, select: { id: true } }));
+    case 'GUIDE_BOOKING': return Boolean(await prisma.booking.findFirst({ where: { id: entityId, type: 'GUIDE' }, select: { id: true } }));
+    case 'DESTINATION': return Boolean(await prisma.destination.findUnique({ where: { id: entityId }, select: { id: true } }));
+    case 'STORY': return Boolean(await prisma.travelStory.findUnique({ where: { id: entityId }, select: { id: true } }));
+    case 'APP_COMPONENT': return (DEMO_COMPONENTS as readonly string[]).includes(entityId);
+  }
+}
+
+async function demoAdminUsers(userIds: string[]) {
+  if (!userIds.length) return [];
+  const users = await prisma.user.findMany({
+    where: { id: { in: userIds } },
+    select: { id: true, email: true, phoneNumber: true, profile: { select: { firstName: true, lastName: true, avatarUrl: true } } },
+  });
+  return users.map((user) => ({
+    id: user.id,
+    name: `${user.profile?.firstName ?? ''} ${user.profile?.lastName ?? ''}`.trim() || user.email || user.phoneNumber || user.id,
+    email: user.email,
+    phoneNumber: user.phoneNumber,
+    avatarUrl: user.profile?.avatarUrl ?? null,
+  }));
+}
 
 const payable: Prisma.TripPaymentOrderWhereInput = {
   payoutUpiId: { not: null },
@@ -220,6 +262,11 @@ router.get('/admin', async (req, res) => {
   ]);
   const money = (value: Decimal | null) => value?.toFixed(2) ?? null;
   const page = orders.slice(0, limit);
+  const bookingRestrictions = await prisma.demoEntity.findMany({
+    where: { entityType: 'TRIP_BOOKING', entityId: { in: page.map((order) => order.joinRequestId) } },
+    select: { entityId: true, updatedAt: true, _count: { select: { access: true } } },
+  });
+  const demoByBooking = new Map(bookingRestrictions.map((row) => [row.entityId, row]));
   return res.json({ ok: true, data: {
     totals: {
       capturedLive: money(totals._sum.amount) ?? '0.00',
@@ -233,8 +280,11 @@ router.get('/admin', async (req, res) => {
     next: orders.length > limit ? (page.at(-1)?.id ?? null) : null,
     items: page.map((o) => {
       const trip = o.joinRequest.trip;
+      const demo = demoByBooking.get(o.joinRequestId);
       return {
         id: o.id, bookingId: o.joinRequestId, current: Boolean(o.currentOf),
+        demoMode: Boolean(demo), demoAuthorizedUserCount: demo?._count.access ?? 0,
+        demoUpdatedAt: demo?.updatedAt.toISOString() ?? null,
         tripId: trip.id, tripName: trip.name, tripStartsAt: trip.startDate,
         traveller: { id: o.user.id, name: displayName(o.user), email: o.user.email, phone: o.user.phoneNumber },
         organizer: { id: trip.creator.id, name: displayName(trip.creator), email: trip.creator.email, phone: trip.creator.phoneNumber },
@@ -321,7 +371,17 @@ const trendingDestination = z.object({
 router.get('/admin/destinations', async (req, res) => {
   if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the owner can manage trending destinations.');
   const data = await prisma.destination.findMany({ orderBy: [{ trending: 'desc' }, { trendingOrder: 'asc' }, { name: 'asc' }, { id: 'asc' }] });
-  return res.json({ ok: true, data });
+  const restrictions = data.length ? await prisma.demoEntity.findMany({
+    where: { entityType: 'DESTINATION', entityId: { in: data.map((row) => row.id) } },
+    select: { entityId: true, updatedAt: true, _count: { select: { access: true } } },
+  }) : [];
+  const byId = new Map(restrictions.map((row) => [row.entityId, row]));
+  return res.json({ ok: true, data: data.map((row) => ({
+    ...row,
+    demoMode: byId.has(row.id),
+    demoAuthorizedUserCount: byId.get(row.id)?._count.access ?? 0,
+    demoUpdatedAt: byId.get(row.id)?.updatedAt.toISOString() ?? null,
+  })) });
 });
 
 router.post('/admin/destinations', async (req, res) => {
@@ -363,8 +423,20 @@ router.get('/admin/directory', async (req, res) => {
   const page = { orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
     take: 26, ...(after ? { cursor: { id: after }, skip: 1 } : {}) };
   const person = { id: true, email: true, phoneNumber: true, profile: { select: { firstName: true, lastName: true } } } as const;
-  const respond = (rows: { id: string; title: string; fields: Record<string, unknown> }[]) =>
-    res.json({ ok: true, data: { items: rows.slice(0, 25), next: rows.length > 25 ? rows[24]?.id : null } });
+  const respond = async (entityType: DemoEntityType, rows: { id: string; title: string; fields: Record<string, unknown> }[]) => {
+    const ids = rows.slice(0, 25).map((row) => row.id);
+    const restrictions = ids.length ? await prisma.demoEntity.findMany({
+      where: { entityType, entityId: { in: ids } },
+      select: { entityId: true, updatedAt: true, _count: { select: { access: true } } },
+    }) : [];
+    const byId = new Map(restrictions.map((row) => [row.entityId, row]));
+    return res.json({ ok: true, data: { items: rows.slice(0, 25).map((row) => ({
+      ...row,
+      demoMode: byId.has(row.id),
+      demoAuthorizedUserCount: byId.get(row.id)?._count.access ?? 0,
+      demoUpdatedAt: byId.get(row.id)?.updatedAt.toISOString() ?? null,
+    })), next: rows.length > 25 ? rows[24]?.id : null } });
+  };
 
   if (section === 'trips') {
     const trips = await prisma.trip.findMany({
@@ -378,7 +450,7 @@ router.get('/admin/directory', async (req, res) => {
         _count: { select: { members: true, requests: true, bookings: true, reviews: true } },
       },
     });
-    return respond(trips.map((trip) => ({
+    return respond('TRIP', trips.map((trip) => ({
       id: trip.id, title: trip.name,
       fields: { ...trip, creator: trip.creator ? { ...trip.creator, name: displayName(trip.creator) } : null },
     })));
@@ -394,7 +466,7 @@ router.get('/admin/directory', async (req, res) => {
         packages: true, serviceZones: true, _count: { select: { bookings: true, reviews: true, quotes: true } },
       },
     });
-    return respond(guides.map((guide) => ({
+    return respond('GUIDE', guides.map((guide) => ({
       id: guide.id, title: displayName(guide.user), fields: guide,
     })));
   }
@@ -416,7 +488,140 @@ router.get('/admin/directory', async (req, res) => {
       _count: { select: { createdTrips: true, tripMemberships: true, joinRequests: true } },
     },
   });
-  return respond(rows.map((row) => ({ id: row.id, title: displayName(row), fields: row })));
+  return respond('USER', rows.map((row) => ({ id: row.id, title: displayName(row), fields: row })));
+});
+
+// Owner-only, centralized Demo Mode management. Each request re-reads grants;
+// no client-side toggle can bypass the backend visibility checks.
+router.get('/admin/demo/users', async (req, res) => {
+  if (!(await canManagePayouts(req))) return demoFail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can manage Demo Mode access.');
+  const parsed = demoUserSearchSchema.safeParse(req.query);
+  if (!parsed.success) return demoFail(res, 400, 'VALIDATION_FAILED', 'Check the user search text.');
+  const search = parsed.data.search;
+  const match = { contains: search, mode: 'insensitive' as const };
+  const users = await prisma.user.findMany({
+    where: search ? { OR: [
+      { id: search }, { email: match }, { phoneNumber: match },
+      { profile: { firstName: match } }, { profile: { lastName: match } },
+    ] } : {},
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 30,
+    select: { id: true, email: true, phoneNumber: true, profile: { select: { firstName: true, lastName: true, avatarUrl: true } } },
+  });
+  return res.json({ ok: true, data: users.map((user) => ({
+    id: user.id,
+    name: `${user.profile?.firstName ?? ''} ${user.profile?.lastName ?? ''}`.trim() || user.email || user.phoneNumber || user.id,
+    email: user.email,
+    phoneNumber: user.phoneNumber,
+    avatarUrl: user.profile?.avatarUrl ?? null,
+  })) });
+});
+
+router.get('/admin/demo/components', async (req, res) => {
+  if (!(await canManagePayouts(req))) return demoFail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can manage Demo Mode access.');
+  const restrictions = await prisma.demoEntity.findMany({
+    where: { entityType: 'APP_COMPONENT', entityId: { in: [...DEMO_COMPONENTS] } },
+    select: { entityId: true, updatedAt: true, _count: { select: { access: true } } },
+  });
+  const byId = new Map(restrictions.map((row) => [row.entityId, row]));
+  return res.json({ ok: true, data: DEMO_COMPONENTS.map((entityId) => ({
+    entityType: 'APP_COMPONENT' as const,
+    entityId,
+    title: DEMO_COMPONENT_LABELS[entityId],
+    demoMode: byId.has(entityId),
+    updatedAt: byId.get(entityId)?.updatedAt.toISOString() ?? null,
+    authorizedUserCount: byId.get(entityId)?._count.access ?? 0,
+  })) });
+});
+
+router.get('/admin/demo/:entityType/:entityId', async (req, res) => {
+  if (!(await canManagePayouts(req))) return demoFail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can manage Demo Mode access.');
+  const parsedType = demoEntityTypeSchema.safeParse(req.params.entityType);
+  if (!parsedType.success || !req.params.entityId || !(await demoEntityExists(parsedType.data, req.params.entityId))) {
+    return demoFail(res, 404, 'NOT_FOUND', 'The selected record is not available for Demo Mode.');
+  }
+  const entity = await prisma.demoEntity.findUnique({
+    where: { entityType_entityId: { entityType: parsedType.data, entityId: req.params.entityId } },
+    include: { access: { orderBy: { grantedAt: 'asc' }, select: { userId: true } } },
+  });
+  const users = await demoAdminUsers(entity?.access.map((grant) => grant.userId) ?? []);
+  return res.json({ ok: true, data: {
+    entityType: parsedType.data,
+    entityId: req.params.entityId,
+    demoMode: Boolean(entity),
+    updatedAt: entity?.updatedAt.toISOString() ?? null,
+    users,
+  } });
+});
+
+router.put('/admin/demo/:entityType/:entityId', async (req, res) => {
+  if (!(await canManagePayouts(req))) return demoFail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can manage Demo Mode access.');
+  const parsedType = demoEntityTypeSchema.safeParse(req.params.entityType);
+  const parsed = demoUpdateSchema.safeParse(req.body);
+  if (!parsedType.success || !parsed.success || !req.params.entityId) {
+    return demoFail(res, 400, 'VALIDATION_FAILED', 'Check the Demo Mode selection.');
+  }
+  const entityType = parsedType.data;
+  const entityId = req.params.entityId;
+  const { demoMode, userIds, expectedUpdatedAt } = parsed.data;
+  if (!(await demoEntityExists(entityType, entityId))) return demoFail(res, 404, 'NOT_FOUND', 'The selected record no longer exists.');
+  const uniqueUserIds = [...new Set(userIds)];
+  if (uniqueUserIds.length !== userIds.length) return demoFail(res, 400, 'VALIDATION_FAILED', 'A user was selected more than once.');
+  const users = await prisma.user.count({ where: { id: { in: uniqueUserIds } } });
+  if (users !== uniqueUserIds.length) return demoFail(res, 400, 'VALIDATION_FAILED', 'One or more selected users no longer exist.');
+
+  const adminId = requireUserId(req);
+  try {
+    if (demoMode) {
+      try { await assertDemoMediaPrivate(entityType, entityId); }
+      catch (error) { return demoFail(res, 409, 'MEDIA_NOT_PRIVATE', error instanceof Error ? error.message : 'Media privacy could not be verified.'); }
+    }
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "DemoEntity" WHERE "entityType" = ${entityType} AND "entityId" = ${entityId} FOR UPDATE`;
+      const current = await tx.demoEntity.findUnique({
+        where: { entityType_entityId: { entityType, entityId } },
+        include: { access: { select: { userId: true } } },
+      });
+      if ((current?.updatedAt.toISOString() ?? null) !== (expectedUpdatedAt ?? null)) return null;
+
+      if (!demoMode) {
+        if (!current) return { demoMode: false, updatedAt: null as string | null };
+        for (const grant of current.access) {
+          await tx.portalAdminLog.create({ data: { adminId, action: `DEMO_ACCESS_REVOKED:${entityType}:${entityId}:${grant.userId}` } });
+        }
+        await tx.demoEntity.delete({ where: { id: current.id } });
+        await tx.portalAdminLog.create({ data: { adminId, action: `DEMO_MODE_DISABLED:${entityType}:${entityId}` } });
+        return { demoMode: false, updatedAt: null as string | null };
+      }
+
+      const entity = current
+        ? await tx.demoEntity.update({ where: { id: current.id }, data: { updatedAt: new Date() } })
+        : await tx.demoEntity.create({ data: { entityType, entityId, createdBy: adminId } });
+      const previous = new Set(current?.access.map((grant) => grant.userId) ?? []);
+      const next = new Set(uniqueUserIds);
+      const added = uniqueUserIds.filter((userId) => !previous.has(userId));
+      const removed = [...previous].filter((userId) => !next.has(userId));
+      if (removed.length) await tx.demoEntityAccess.deleteMany({ where: { entityType, entityId, userId: { in: removed } } });
+      if (added.length) await tx.demoEntityAccess.createMany({ data: added.map((userId) => ({ entityType, entityId, userId, grantedBy: adminId })) });
+      if (!current) await tx.portalAdminLog.create({ data: { adminId, action: `DEMO_MODE_ENABLED:${entityType}:${entityId}` } });
+      for (const userId of added) await tx.portalAdminLog.create({ data: { adminId, action: `DEMO_ACCESS_GRANTED:${entityType}:${entityId}:${userId}` } });
+      for (const userId of removed) await tx.portalAdminLog.create({ data: { adminId, action: `DEMO_ACCESS_REVOKED:${entityType}:${entityId}:${userId}` } });
+      return { demoMode: true, updatedAt: entity.updatedAt.toISOString() };
+    }, { isolationLevel: 'Serializable' });
+
+    if (!result) return demoFail(res, 409, 'CONFLICT', 'Demo Mode access changed in another session. Reload it and try again.');
+    // A content-free broadcast makes connected clients discard data they may
+    // have cached before this visibility or allowlist change.
+    req.app.get('socketio')?.emit('demoVisibilityChanged');
+    const updatedUsers = result.demoMode ? await demoAdminUsers(uniqueUserIds) : [];
+    return res.json({ ok: true, data: { ...result, users: updatedUsers } });
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && ['P2002', 'P2034'].includes(String((error as { code?: string }).code))) {
+      return demoFail(res, 409, 'CONFLICT', 'Demo Mode was changed in another session. Reload it and try again.');
+    }
+    logger.error('[Admin] Demo Mode update failed:', error);
+    return demoFail(res, 500, 'INTERNAL', 'Could not save Demo Mode access.');
+  }
 });
 
 const adminGuideApproval = z.object({ decision: z.literal('APPROVED') });
@@ -571,7 +776,36 @@ router.get('/admin/users/:userId', async (req, res) => {
   const sources = userRecordSources(prisma, userId, 26, after);
   if (!Object.hasOwn(sources, section)) return fail(res, 400, 'VALIDATION_FAILED', 'Unknown user record section.');
   const records = await sources[section as keyof typeof sources]();
-  return res.json({ ok: true, data: { items: records.slice(0, 25), next: records.length > 25 ? records[24]?.id : null } });
+  const pageRecords = records.slice(0, 25);
+  const targetRecords: Array<{ entityType: 'TRIP_BOOKING' | 'GUIDE_BOOKING' | 'TRIP' | 'STORY'; entityId: string; rowId: string }> = [];
+  pageRecords.forEach((record) => {
+    const typed = record as { id: string; type?: string; trip?: { id?: string }; story?: { id?: string } };
+    if (section === 'joinRequests') targetRecords.push({ entityType: 'TRIP_BOOKING', entityId: typed.id, rowId: typed.id });
+    if (section === 'bookings' && typed.type === 'GUIDE') targetRecords.push({ entityType: 'GUIDE_BOOKING', entityId: typed.id, rowId: typed.id });
+    if (section === 'createdTrips') targetRecords.push({ entityType: 'TRIP', entityId: typed.id, rowId: typed.id });
+    if (section === 'tripMemberships' && typed.trip?.id) targetRecords.push({ entityType: 'TRIP', entityId: typed.trip.id, rowId: typed.id });
+    if (section === 'stories') targetRecords.push({ entityType: 'STORY', entityId: typed.id, rowId: typed.id });
+  });
+  const restrictions = await prisma.demoEntity.findMany({
+    where: { OR: targetRecords.map(({ entityType, entityId }) => ({ entityType, entityId })) },
+    select: { entityType: true, entityId: true, updatedAt: true, _count: { select: { access: true } } },
+  });
+  const demoById = new Map(restrictions.map((row) => [`${row.entityType}:${row.entityId}`, row]));
+  const items = pageRecords.map((record) => {
+    const typed = record as { id: string; type?: string; trip?: { id?: string }; story?: { id?: string } };
+    const descriptor = targetRecords.find((candidate) => candidate.rowId === typed.id);
+    if (!descriptor) return record;
+    const demo = demoById.get(`${descriptor.entityType}:${descriptor.entityId}`);
+    return {
+      ...record,
+      demoEntityType: descriptor.entityType,
+      demoEntityId: descriptor.entityId,
+      demoMode: Boolean(demo),
+      demoAuthorizedUserCount: demo?._count.access ?? 0,
+      demoUpdatedAt: demo?.updatedAt.toISOString() ?? null,
+    };
+  });
+  return res.json({ ok: true, data: { items, next: records.length > 25 ? records[24]?.id : null } });
 });
 
 const settlementSchema = z.object({

@@ -8,8 +8,7 @@ import prisma from './db';
  * the guide, and that engagement must be over. Two shapes count, because
  * this app has two ways to end up with a guide on your trip:
  *
- *   - a guide Booking the traveller made (POST /bookings), once it is
- *     COMPLETED or its travel date has passed on a CONFIRMED booking, and
+ *   - a completed guide booking after its final scheduled day, and
  *   - a Trip the organizer assigned the guide to at a checkpoint, once the
  *     trip's end date has passed, for the organizer and its members.
  *
@@ -22,6 +21,16 @@ export type ReviewEligibility =
   | { ok: true; kind: 'BOOKING'; bookingId: string; tripId: null }
   | { ok: true; kind: 'TRIP'; bookingId: null; tripId: string }
   | { ok: false; reason: 'NOT_FOUND' | 'NOT_YOURS' | 'NOT_CONCLUDED' | 'SELF_REVIEW' | 'NO_ENGAGEMENT' };
+
+function startOfTodayUtc() {
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  return today;
+}
+
+export function hasGuideBookingEnded(booking: { endDate: Date | null; travelDate: Date }) {
+  return (booking.endDate ?? booking.travelDate) < startOfTodayUtc();
+}
 
 /** A guide cannot review themselves, whatever engagement they point at. */
 async function isSelfReview(guideProfileId: string, userId: string): Promise<boolean> {
@@ -43,9 +52,7 @@ export async function checkBookingEligibility(
   if (!booking || booking.guideProfileId !== guideProfileId) return { ok: false, reason: 'NOT_FOUND' };
   if (booking.userId !== userId) return { ok: false, reason: 'NOT_YOURS' };
 
-  const concluded =
-    booking.status === 'COMPLETED' ||
-    (booking.status === 'CONFIRMED' && booking.travelDate.getTime() < Date.now());
+  const concluded = booking.status === 'COMPLETED' && hasGuideBookingEnded(booking);
   if (!concluded) return { ok: false, reason: 'NOT_CONCLUDED' };
 
   return { ok: true, kind: 'BOOKING', bookingId, tripId: null };
@@ -113,9 +120,10 @@ export async function listEligibleEngagements(
       where: {
         guideProfileId,
         userId,
-        OR: [{ status: 'COMPLETED' }, { status: 'CONFIRMED', travelDate: { lt: now } }],
+        status: 'COMPLETED',
+        OR: [{ endDate: { lt: startOfTodayUtc() } }, { endDate: null, travelDate: { lt: startOfTodayUtc() } }],
       },
-      select: { id: true, travelDate: true },
+      select: { id: true, travelDate: true, endDate: true },
       orderBy: { travelDate: 'desc' },
     }),
     prisma.trip.findMany({
@@ -141,7 +149,7 @@ export async function listEligibleEngagements(
       kind: 'BOOKING' as const,
       id: b.id,
       label: 'Guide booking',
-      concludedOn: b.travelDate.toISOString(),
+      concludedOn: (b.endDate ?? b.travelDate).toISOString(),
       alreadyReviewed: reviewedBookingIds.has(b.id),
     })),
     ...trips.map((t) => ({

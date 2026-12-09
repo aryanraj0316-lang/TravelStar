@@ -1,5 +1,6 @@
 import { blockedBetween } from './content-safety';
 import prisma from './db';
+import { canAccessDemoChatRoom, canAccessDemoEntity } from './demo-visibility';
 
 export const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024;
 const PREFIX = 'chat-private:';
@@ -37,8 +38,9 @@ export async function canSendAttachment(ref: string, ownerId: string, chatRoomId
 }
 
 export async function readAttachment(id: string, userId: string) {
-  const asset = await prisma.chatAttachment.findFirst({ where: { id, chatRoom: { members: { some: { userId } } } }, select: { bytes: true, contentType: true, ownerId: true } });
+  const asset = await prisma.chatAttachment.findFirst({ where: { id, chatRoom: { members: { some: { userId } } } }, select: { bytes: true, contentType: true, ownerId: true, chatRoomId: true } });
   if (!asset || await blockedBetween(userId, asset.ownerId)) return null;
+  if (!(await canAccessDemoEntity('USER', asset.ownerId, userId)) || !(await canAccessDemoChatRoom(asset.chatRoomId, userId))) return null;
   const hiddenIds = (await prisma.hiddenContent.findMany({ where: { kind: 'MESSAGE' }, select: { targetId: true } })).map(h => h.targetId);
   const hidden = await prisma.message.findFirst({ where: { mediaUrl: attachmentRef(id), id: { in: hiddenIds } } });
   if (hidden || await prisma.userSafetyStatus.findFirst({ where: { userId: asset.ownerId, suspended: true } })) return null;

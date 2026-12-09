@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import prisma from '../../services/db';
 import { logger } from '../../lib/logger';
+import { canAccessDemoComponent, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
 
@@ -20,17 +21,32 @@ router.get('/', async (req, res) => {
   try {
     const { limit, cursor: cursorDate } = parsed.data;
     const cursorFilter = cursorDate ? { createdAt: { lt: cursorDate } } : {};
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoComponent('home.travelFeed', userId, admin))) return res.status(200).json({ ok: true, data: [], meta: { cursor: null } });
+    // The combined feed is also an alternate route into both content types.
+    // Apply each source component's allowlist here so restricting the Stories
+    // or Guide listings cannot be bypassed through /feed.
+    const [canSeeStories, canSeeGuides, hiddenStories, hiddenUsers, hiddenGuides] = await Promise.all([
+      canAccessDemoComponent('stories.publicFeed', userId, admin),
+      canAccessDemoComponent('guide.publicListings', userId, admin),
+      hiddenDemoEntityIds('STORY', userId, admin),
+      hiddenDemoEntityIds('USER', userId, admin),
+      hiddenDemoEntityIds('GUIDE', userId, admin),
+    ]);
 
     // Fetch both content types in parallel
     const [stories, reels] = await Promise.all([
-      prisma.travelStory.findMany({
-        where: { AND: [cursorFilter, { createdAt: { gt: new Date(Date.now() - 86_400_000) } }] },
+      canSeeStories ? prisma.travelStory.findMany({
+        where: { AND: [cursorFilter, { createdAt: { gt: new Date(Date.now() - 86_400_000) } },
+          { id: { notIn: hiddenStories } }, { OR: [{ userId: null }, { userId: { notIn: hiddenUsers } }] }] },
         include: { user: { include: { profile: true } } },
         orderBy: { createdAt: 'desc' },
         take: limit,
-      }),
-      prisma.guideReel.findMany({
-        where: cursorFilter,
+      }) : Promise.resolve([]),
+      canSeeGuides ? prisma.guideReel.findMany({
+        where: { AND: [cursorFilter, { guideProfileId: { notIn: hiddenGuides } },
+          { guide: { userId: { notIn: hiddenUsers } } }] },
         orderBy: { createdAt: 'desc' },
         take: limit,
         include: {
@@ -42,8 +58,14 @@ router.get('/', async (req, res) => {
             },
           },
         },
-      }),
+      }) : Promise.resolve([]),
     ]);
+
+    const storyIds = stories.map((story) => story.id);
+    const storyLikeCounts = storyIds.length ? await prisma.storyLike.groupBy({
+      by: ['storyId'], where: { storyId: { in: storyIds }, userId: { notIn: hiddenUsers } }, _count: { _all: true },
+    }) : [];
+    const likesByStory = new Map(storyLikeCounts.map((row) => [row.storyId, row._count._all]));
 
     // Normalize stories
     const normalizedStories = stories.map((s) => ({
@@ -58,7 +80,7 @@ router.get('/', async (req, res) => {
       authorName: s.user?.profile ? `${s.user.profile.firstName} ${s.user.profile.lastName || ''}`.trim() : s.authorName,
       authorAvatar: s.user?.profile ? s.user.profile.avatarUrl : s.authorAvatar,
       location: s.location,
-      likesCount: s.likesCount,
+      likesCount: likesByStory.get(s.id) ?? 0,
       hasReel: s.hasReel,
       content: s.content,
       createdAt: s.createdAt,

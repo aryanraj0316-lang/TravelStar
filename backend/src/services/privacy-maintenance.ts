@@ -88,6 +88,7 @@ export async function migrateLegacyChatMedia(options: { strictCleanup?: boolean;
             contentType: image.contentType,
             bytes: image.bytes,
             legacyKey: key,
+            attachedAt: message.createdAt,
           },
         });
         if (key) await tx.legacyChatMediaErasure.upsert({ where: { key }, create: { key }, update: {} });
@@ -163,6 +164,24 @@ export async function advancePrivateChatMigration() {
 
 let timer: ReturnType<typeof setInterval> | undefined;
 let running = false;
+
+export async function removeUnsentChatAttachments(cutoff = new Date(Date.now() - 86_400_000)) {
+  return prisma.$executeRaw`
+    DELETE FROM "ChatAttachment" AS asset
+    WHERE asset."attachedAt" IS NULL AND asset."id" IN (
+      SELECT pending."id" FROM "ChatAttachment" AS pending
+      WHERE pending."attachedAt" IS NULL AND pending."createdAt" < ${cutoff}
+        AND NOT EXISTS (
+          SELECT 1 FROM "Message" AS message
+          WHERE message."mediaUrl" = 'chat-private:' || pending."id"
+            AND message."mediaUrl" LIKE 'chat-private:%' AND LENGTH(message."mediaUrl") = 49
+        )
+      ORDER BY pending."createdAt"
+      LIMIT 500
+    )
+  `;
+}
+
 export function startPrivacyMaintenance() {
   let migrationComplete = false;
   let lastRetentionCleanup = 0;
@@ -174,6 +193,7 @@ export function startPrivacyMaintenance() {
       // Listings already hide expired stories. Hourly physical retention
       // cleanup avoids three idle database writes every minute.
       if (Date.now() - lastRetentionCleanup >= 3600_000) {
+        await removeUnsentChatAttachments();
         await prisma.travelStory.deleteMany({ where: { createdAt: { lte: new Date(Date.now() - 86_400_000) } } });
         const safetyRetention = new Date(Date.now() - 180 * 86400_000);
         await prisma.safetyReport.deleteMany({ where: { createdAt: { lt: safetyRetention } } });

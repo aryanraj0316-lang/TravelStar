@@ -199,6 +199,16 @@ export function createStoryMediaUploadUrl(uploaderId: string, contentType: strin
   return createUploadUrl('stories', uploaderId, contentType);
 }
 
+/** Read through the authorization gateway, never redirect to a public URL. */
+export async function readManagedMedia(key: string, range?: string) {
+  if (!isObjectStorageConfigured()) throw new ObjectStorageNotConfiguredError();
+  if (!/^(avatars|trip-covers|guide-media|stories)\/[a-zA-Z0-9-]+\/[a-zA-Z0-9.-]+$/.test(key)) throw new Error('Invalid media key');
+  return getClient().send(new GetObjectCommand({
+    Bucket: env.OBJECT_STORAGE_BUCKET!, Key: key,
+    ...(range ? { Range: range } : {}),
+  }));
+}
+
 // The direct-upload API uses durable storage when available too. Keeping
 // production files on a container's ephemeral disk loses them on redeploy.
 export async function storeStoryMedia(uploaderId: string, bytes: Buffer, contentType: string) {

@@ -4,6 +4,7 @@ import prisma from '../../services/db';
 import { logger } from '../../lib/logger';
 import { requireUserId } from '../../lib/auth-context';
 import { coordsForCity, haversineKm } from '../../lib/india-city-coords';
+import { canAccessDemoComponent, canAccessDemoEntity, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
 
@@ -62,15 +63,27 @@ router.get('/pins', async (req, res) => {
   const callerId = requireUserId(req);
   try {
     const freshAfter = new Date(Date.now() - LIVE_POSITION_MAX_AGE_MS);
+    const admin = isDemoAdministrator(req);
+    const [canSeePeople, canSeeTrips, canSeeDestinations, hiddenUsers, hiddenTrips, hiddenGuides, hiddenDestinationIds] = await Promise.all([
+      canAccessDemoComponent('map.livePeople', callerId, admin),
+      canAccessDemoComponent('map.tripPins', callerId, admin),
+      canAccessDemoComponent('home.trendingDestinations', callerId, admin),
+      hiddenDemoEntityIds('USER', callerId, admin),
+      hiddenDemoEntityIds('TRIP', callerId, admin),
+      hiddenDemoEntityIds('GUIDE', callerId, admin),
+      hiddenDemoEntityIds('DESTINATION', callerId, admin),
+    ]);
 
     const [liveLocations, trips, destinations] = await Promise.all([
-      prisma.liveLocation.findMany({
-        where: { updatedAt: { gte: freshAfter }, userId: { not: callerId } },
+      canSeePeople ? prisma.liveLocation.findMany({
+        where: { updatedAt: { gte: freshAfter }, userId: { not: callerId, notIn: hiddenUsers }, user: { OR: [
+          { guideProfile: null }, { guideProfile: { is: { id: { notIn: hiddenGuides } } } },
+        ] } },
         orderBy: { updatedAt: 'desc' },
         include: { user: { include: { profile: true, guideProfile: true } } },
-      }),
-      prisma.trip.findMany({
-        where: { status: 'ACTIVE', privacy: 'PUBLIC', endDate: { gte: new Date() } },
+      }) : Promise.resolve([]),
+      canSeeTrips ? prisma.trip.findMany({
+        where: { status: 'ACTIVE', privacy: 'PUBLIC', endDate: { gte: new Date() }, id: { notIn: hiddenTrips }, creatorId: { notIn: hiddenUsers } },
         orderBy: { startDate: 'asc' },
         take: 100,
         select: {
@@ -82,8 +95,8 @@ router.get('/pins', async (req, res) => {
           totalSeats: true,
           startDate: true,
         },
-      }),
-      prisma.destination.findMany({ select: { id: true, name: true, tags: true } }),
+      }) : Promise.resolve([]),
+      canSeeDestinations ? prisma.destination.findMany({ where: { id: { notIn: hiddenDestinationIds } }, select: { id: true, name: true, tags: true } }) : Promise.resolve([]),
     ]);
 
     const pins: MapPinDto[] = [];
@@ -159,8 +172,11 @@ router.get('/pins', async (req, res) => {
  * null coordinates rather than dropped — the alerts list still needs it,
  * and the map simply skips the ones it cannot place.
  */
-router.get('/hazards', async (_req, res) => {
+router.get('/hazards', async (req, res) => {
   try {
+    if (!(await canAccessDemoComponent('alerts.publicFeed', req.user?.id ?? null, isDemoAdministrator(req)))) {
+      return res.status(200).json({ ok: true, data: [] });
+    }
     const alerts = await prisma.alert.findMany({
       where: { active: true },
       orderBy: { createdAt: 'desc' },
@@ -205,10 +221,17 @@ router.get('/trips/:tripId/route', async (req, res) => {
     return res.status(400).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'Invalid trip id.' } });
   }
   try {
+    const callerId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoComponent('map.tripPins', callerId, admin)) ||
+        !(await canAccessDemoEntity('TRIP', parsed.data.tripId, callerId, admin))) {
+      return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found' } });
+    }
     const trip = await prisma.trip.findUnique({
       where: { id: parsed.data.tripId },
       select: {
         id: true,
+        creatorId: true,
         name: true,
         cities: true,
         meetingPoint: true,
@@ -217,6 +240,9 @@ router.get('/trips/:tripId/route', async (req, res) => {
       },
     });
     if (!trip) {
+      return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found' } });
+    }
+    if (!(await canAccessDemoEntity('USER', trip.creatorId, callerId, admin))) {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found' } });
     }
 
@@ -320,16 +346,27 @@ router.get('/trips/:tripId/hazards', async (req, res) => {
     return res.status(400).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'Invalid trip id.' } });
   }
   try {
+    const callerId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoComponent('map.tripPins', callerId, admin)) ||
+        !(await canAccessDemoComponent('alerts.publicFeed', callerId, admin)) ||
+        !(await canAccessDemoEntity('TRIP', parsed.data.tripId, callerId, admin))) {
+      return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found' } });
+    }
     const trip = await prisma.trip.findUnique({
       where: { id: parsed.data.tripId },
       select: {
         id: true,
+        creatorId: true,
         name: true,
         cities: true,
         timeline: { orderBy: { order: 'asc' } },
       },
     });
     if (!trip) {
+      return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found' } });
+    }
+    if (!(await canAccessDemoEntity('USER', trip.creatorId, callerId, admin))) {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found' } });
     }
 

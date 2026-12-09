@@ -1,13 +1,13 @@
-import { QueryClient, QueryClientProvider, useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import React, { useEffect, useState } from 'react';
-import { Button, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { Button, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { Briefcase, ChevronRight, Compass, LayoutDashboard, Map, Users, Wallet } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ScreenEmpty, ScreenError, ScreenLoading } from '@/components/ui/ScreenState';
 import { errorToastMessage, toast, useConfirm } from '@/lib/feedback';
 import { TrendingDestinationsEditor } from '@/components/admin/TrendingDestinationsEditor';
 import { formatINR } from '@/lib/money';
-import { ApiError, apiService, type PaymentAdminFilter, type PaymentAdminRow } from '@/services/api';
+import { ApiError, apiService, type DemoEntityType, type DemoUserOption, type PaymentAdminFilter, type PaymentAdminRow } from '@/services/api';
 
 const sections = { management: 'Management', users: 'Users', organizers: 'Organizers', trips: 'Trips', guides: 'Guide listings', destinations: 'Trending destinations', payments: 'Payments' } as const;
 type Section = keyof typeof sections;
@@ -51,9 +51,9 @@ function canPreparePhonePe(row: PaymentAdminRow) {
     Boolean(row.paymentId) && !row.payout.routeStatus && !row.payout.routeTransfer;
 }
 
-function PaymentCard({ token, row, expanded, toggle, openOrganizer, refresh, children }: {
+function PaymentCard({ token, row, expanded, toggle, openOrganizer, refresh, children, onDemoContextMenu }: {
   token: string; row: PaymentAdminRow; expanded: boolean; toggle: () => void; openOrganizer: () => void;
-  refresh: () => Promise<unknown>; children: React.ReactNode;
+  refresh: () => Promise<unknown>; children: React.ReactNode; onDemoContextMenu?: (event: any) => void;
 }) {
   const status = payoutStatus(row);
   const colors = payoutColors[status.tone];
@@ -68,7 +68,8 @@ function PaymentCard({ token, row, expanded, toggle, openOrganizer, refresh, chi
       value: hasTransfer ? row.payout.amount : payoutIsDue(row) && status.tone !== 'inactive' ? row.payout.due : row.organizerShare, highlight: true },
   ];
   return (
-    <View style={[styles.card, styles.paymentCard, { borderLeftColor: colors.accent }]}>
+    <View {...(Platform.OS === 'web' ? { onContextMenu: onDemoContextMenu } as any : {})}
+      style={[styles.card, styles.paymentCard, { borderLeftColor: colors.accent }]}>
       <View style={styles.paymentSummary}>
         <View style={styles.listHeading}>
           <View style={styles.summary}>
@@ -553,8 +554,9 @@ function UserTripsPanel({ token, userId, onSignOut }: { token: string; userId: s
   );
 }
 
-function UserRecordScreen({ userId, token, bookingId, onBack, onSignOut }: {
+function UserRecordScreen({ userId, token, bookingId, onBack, onSignOut, onDemoMenu }: {
   userId: string; token: string; bookingId?: string | undefined; onBack: () => void; onSignOut: () => void;
+  onDemoMenu: (event: any, target: Omit<DemoTarget, 'x' | 'y'>) => void;
 }) {
   const [group, setGroup] = useState<UserGroup>(bookingId ? 'Travel' : 'Account');
   const [section, setSection] = useState(bookingId ? 'joinRequests' : 'overview');
@@ -624,8 +626,14 @@ function UserRecordScreen({ userId, token, bookingId, onBack, onSignOut }: {
               const label = section === 'activity'
                 ? [userSourceLabels[String(row.source)] ?? row.source, row.event].join(' · ')
                 : String(row.title ?? row.status ?? row.category ?? row.type ?? userSourceLabels[section]);
+              const entityType = row.demoEntityType as DemoEntityType | undefined;
+              const contextProps = Platform.OS === 'web' && entityType ? ({ onContextMenu: (event: any) => onDemoMenu(event, {
+                entityType, entityId: String(row.demoEntityId ?? row.id), title: label, demoMode: Boolean(row.demoMode),
+                authorizedUserCount: Number(row.demoAuthorizedUserCount ?? 0),
+                updatedAt: typeof row.demoUpdatedAt === 'string' ? row.demoUpdatedAt : null,
+              }) } as any) : {};
               return (
-                <View key={row.id} style={styles.card}>
+                <View key={row.id} {...contextProps} style={styles.card}>
                   <Pressable style={styles.cardHeader} accessibilityRole="button" accessibilityState={{ expanded: recordId === row.id }}
                     onPress={() => setRecordId((value) => value === row.id ? null : row.id)}>
                     <Text style={styles.heading}>{label}</Text>
@@ -646,6 +654,167 @@ function UserRecordScreen({ userId, token, bookingId, onBack, onSignOut }: {
 
 
 type ManagementData = Awaited<ReturnType<typeof apiService.getAdminManagement>>;
+
+type DemoTarget = {
+  entityType: DemoEntityType;
+  entityId: string;
+  title: string;
+  demoMode: boolean;
+  authorizedUserCount: number;
+  updatedAt: string | null;
+  x: number;
+  y: number;
+};
+
+function DemoAccessEditor({ token, target, close, saved }: {
+  token: string; target: DemoTarget; close: () => void; saved: () => Promise<void>;
+}) {
+  const queryClient = useQueryClient();
+  const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
+  const details = useQuery({
+    queryKey: ['admin-demo-access', target.entityType, target.entityId],
+    queryFn: () => apiService.getAdminDemoAccess(token, target.entityType, target.entityId),
+  });
+  const candidates = useQuery({
+    queryKey: ['admin-demo-users', search],
+    queryFn: () => apiService.searchAdminDemoUsers(token, search),
+  });
+  useEffect(() => {
+    if (details.data) setSelected(details.data.users.map((user) => user.id));
+  }, [details.data?.entityType, details.data?.entityId, details.data?.updatedAt]);
+  const save = useMutation({
+    mutationFn: () => apiService.saveAdminDemoAccess(token, target.entityType, target.entityId, {
+      demoMode: true,
+      userIds: selected,
+      expectedUpdatedAt: details.data?.updatedAt ?? null,
+    }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['admin-demo-access', target.entityType, target.entityId] });
+      toast('Demo access saved.', 'success');
+      await saved();
+    },
+    onError: (error) => toast(errorToastMessage(error, 'Could not save Demo Mode access. Reload the record and try again.'), 'error'),
+  });
+  const usersById = new globalThis.Map<string, DemoUserOption>([...(details.data?.users ?? []), ...(candidates.data ?? [])]
+    .map((user) => [user.id, user] as const));
+  const toggle = (userId: string) => setSelected((current) => current.includes(userId)
+    ? current.filter((id) => id !== userId)
+    : [...current, userId]);
+
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={close}>
+      <View style={styles.demoModalBackdrop}>
+        <View style={styles.demoModal}>
+          <View style={styles.demoModalHeader}>
+            <View style={styles.demoModalTitleBlock}>
+              <Text style={styles.demoEyebrow}>{details.data?.demoMode ? 'RESTRICTED RECORD' : 'ENABLE RESTRICTION'}</Text>
+              <Text style={styles.demoModalTitle}>{target.title}</Text>
+              <Text style={styles.label}>Choose the only accounts that can see this record.</Text>
+            </View>
+            <Pressable accessibilityRole="button" accessibilityLabel="Close access manager" onPress={close} style={styles.demoClose}>
+              <Text style={styles.demoCloseText}>×</Text>
+            </Pressable>
+          </View>
+          {details.isLoading ? <ScreenLoading label="Loading access list" /> : details.isError ? (
+            <ScreenError title="Could not load Demo Mode" message={errorToastMessage(details.error, 'Please reload this record.')} onRetry={() => void details.refetch()} />
+          ) : <>
+            <View style={styles.demoSelectionSummary}>
+              <Text style={styles.heading}>Authorized users</Text>
+              <Text style={styles.demoCount}>{selected.length}</Text>
+            </View>
+            {selected.length ? <ScrollView style={styles.demoSelectedList} nestedScrollEnabled>
+              {selected.map((userId) => {
+                const user = usersById.get(userId);
+                return <View key={userId} style={styles.demoUserRow}>
+                  <View style={styles.demoUserCopy}>
+                    <Text style={styles.demoUserName}>{user?.name ?? userId}</Text>
+                    <Text style={styles.label}>{[user?.email, user?.phoneNumber, user?.id].filter(Boolean).join(' · ')}</Text>
+                  </View>
+                  <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${user?.name ?? userId}`} onPress={() => toggle(userId)} style={styles.demoRemove}>
+                    <Text style={styles.demoRemoveText}>Remove</Text>
+                  </Pressable>
+                </View>;
+              })}
+            </ScrollView> : <Text style={styles.demoEmptyAccess}>No users are selected. Only the Yatrenzo admin will be able to access it.</Text>}
+            <Text style={styles.heading}>Add users</Text>
+            <TextInput style={styles.demoSearch} value={search} onChangeText={setSearch} placeholder="Search name, email, phone, or user ID" autoCapitalize="none" />
+            <ScrollView style={styles.demoCandidates} nestedScrollEnabled>
+              {candidates.isLoading ? <ScreenLoading label="Searching users" /> : (candidates.data ?? []).map((user) => {
+                const isSelected = selected.includes(user.id);
+                return <Pressable key={user.id} accessibilityRole="checkbox" accessibilityState={{ checked: isSelected }} style={[styles.demoUserRow, isSelected && styles.demoUserSelected]} onPress={() => toggle(user.id)}>
+                  <View style={styles.demoUserCopy}>
+                    <Text style={styles.demoUserName}>{user.name}</Text>
+                    <Text style={styles.label}>{[user.email, user.phoneNumber, user.id].filter(Boolean).join(' · ')}</Text>
+                  </View>
+                  <Text style={[styles.demoSelectText, isSelected && styles.demoSelectedText]}>{isSelected ? 'Selected' : 'Add'}</Text>
+                </Pressable>;
+              })}
+              {!candidates.isLoading && !candidates.data?.length ? <ScreenEmpty title="No matching users" /> : null}
+            </ScrollView>
+            {save.isError ? <Text accessibilityRole="alert" style={styles.demoError}>{errorToastMessage(save.error, 'Could not save this access list.')}</Text> : null}
+            <View style={styles.demoActions}>
+              <Pressable accessibilityRole="button" onPress={close} style={styles.demoSecondaryButton}><Text style={styles.chipText}>Cancel</Text></Pressable>
+              <Pressable accessibilityRole="button" disabled={save.isPending || !details.data} onPress={() => save.mutate()} style={[styles.demoPrimaryButton, save.isPending && styles.demoDisabled]}>
+                <Text style={styles.demoPrimaryText}>{save.isPending ? 'Saving…' : 'Save access'}</Text>
+              </Pressable>
+            </View>
+          </>}
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+function DemoContextMenu({ token, target, close, edit, refresh }: {
+  token: string; target: DemoTarget | null; close: () => void; edit: () => void; refresh: () => Promise<unknown>;
+}) {
+  const confirm = useConfirm();
+  const { width, height } = useWindowDimensions();
+  const [busy, setBusy] = useState(false);
+  if (!target) return null;
+  const remove = async () => {
+    const approved = await confirm({
+      title: 'Remove Demo Mode?',
+      message: `Restore normal visibility for “${target.title}”? The record and its data will stay in place.`,
+      confirmLabel: 'Remove Demo Mode',
+      destructive: true,
+    });
+    if (!approved) return;
+    setBusy(true);
+    try {
+      await apiService.saveAdminDemoAccess(token, target.entityType, target.entityId, {
+        demoMode: false, userIds: [], expectedUpdatedAt: target.updatedAt,
+      });
+      toast('Demo Mode removed.', 'success');
+      close();
+      await refresh();
+    } catch (error) {
+      toast(errorToastMessage(error, 'Could not remove Demo Mode. Reload the record and try again.'), 'error');
+    } finally { setBusy(false); }
+  };
+  const style = { left: Math.max(8, Math.min(target.x, width - 276)), top: Math.max(8, Math.min(target.y, height - 152)) };
+  return (
+    <Modal visible transparent animationType="none" onRequestClose={close}>
+      <View style={styles.demoMenuBackdrop}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close Demo Mode menu" style={styles.demoMenuDismiss} onPress={close} />
+        <View style={[styles.demoMenu, style]}>
+          <Text style={styles.demoMenuTitle}>{target.title}</Text>
+          {!target.demoMode ? <Pressable accessibilityRole="button" disabled={busy} style={styles.demoMenuItem} onPress={edit}>
+            <Text style={styles.demoMenuAction}>Mark as Demo Mode</Text>
+          </Pressable> : <>
+            <Pressable accessibilityRole="button" disabled={busy} style={styles.demoMenuItem} onPress={edit}>
+              <Text style={styles.demoMenuAction}>Manage Demo Access</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" disabled={busy} style={styles.demoMenuItem} onPress={() => void remove()}>
+              <Text style={styles.demoMenuDanger}>{busy ? 'Removing…' : 'Remove Demo Mode'}</Text>
+            </Pressable>
+          </>}
+        </View>
+      </View>
+    </Modal>
+  );
+}
 type OverviewRow = { id: string; title: string; context: string; status?: string; onPress?: () => void };
 
 function OverviewList({ title, rows, empty, action }: { title: string; rows: OverviewRow[]; empty: string; action?: () => void }) {
@@ -720,15 +889,19 @@ const sectionDescriptions: Record<Section, string> = {
 };
 
 function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => void }) {
+  const queryClient = useQueryClient();
   const [section, setSection] = useState<Section>('management');
   const desktop = useWindowDimensions().width >= 930;
   const [selectedUser, setSelectedUser] = useState<string | null>(null);
   const [selectedBooking, setSelectedBooking] = useState<string | null>(null);
   const management = useQuery({ queryKey: ['admin-management'], queryFn: () => apiService.getAdminManagement(token), enabled: section === 'management' });
+  const demoComponents = useQuery({ queryKey: ['admin-demo-components'], queryFn: () => apiService.getAdminDemoComponents(token), enabled: section === 'management' });
   const [filter, setFilter] = useState<PaymentAdminFilter>('ALL');
   const [draft, setDraft] = useState('');
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [demoMenuTarget, setDemoMenuTarget] = useState<DemoTarget | null>(null);
+  const [demoEditorTarget, setDemoEditorTarget] = useState<DemoTarget | null>(null);
   const unreadPayments = useQuery({
     queryKey: ['admin-unread-payments'],
     queryFn: () => apiService.getUnreadAdminPayments(token),
@@ -764,6 +937,19 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
   const visibleUnread = rows.filter((row) => row.unread).slice(0, 25);
   const entries = directory.data?.pages.flatMap((page) => page?.items ?? []) ?? [];
   const toggle = (id: string) => setExpanded((current) => current === id ? null : id);
+  const openDemoMenu = (event: any, values: Omit<DemoTarget, 'x' | 'y'>) => {
+    if (Platform.OS === 'web') event?.preventDefault?.();
+    const point = event?.nativeEvent ?? event ?? {};
+    setDemoMenuTarget({ ...values, x: Number(point.pageX ?? point.clientX ?? 24), y: Number(point.pageY ?? point.clientY ?? 24) });
+  };
+  const refreshDemoRows = async () => {
+    await Promise.all([
+      directory.refetch(), demoComponents.refetch(),
+      queryClient.invalidateQueries({ queryKey: ['admin-trending-destinations'] }),
+      queryClient.invalidateQueries({ queryKey: ['admin-user-records'] }),
+      queryClient.invalidateQueries({ queryKey: ['admin-user'] }),
+    ]);
+  };
   const navigate = (next: Section) => {
     if (next === 'payments') setFilter(unreadCount ? 'NEW' : 'ALL');
     setSection(next); setExpanded(null); setSearch(''); setDraft('');
@@ -782,8 +968,14 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
       </Pressable>
     );
   });
-  if (selectedUser) return <UserRecordScreen key={selectedUser} userId={selectedUser} bookingId={selectedBooking ?? undefined} token={token}
-    onBack={() => { setSelectedUser(null); setSelectedBooking(null); }} onSignOut={onSignOut} />;
+  if (selectedUser) return <>
+    <UserRecordScreen key={selectedUser} userId={selectedUser} bookingId={selectedBooking ?? undefined} token={token}
+      onBack={() => { setSelectedUser(null); setSelectedBooking(null); }} onSignOut={onSignOut} onDemoMenu={openDemoMenu} />
+    <DemoContextMenu token={token} target={demoMenuTarget} close={() => setDemoMenuTarget(null)}
+      edit={() => { if (demoMenuTarget) setDemoEditorTarget(demoMenuTarget); setDemoMenuTarget(null); }} refresh={refreshDemoRows} />
+    {demoEditorTarget ? <DemoAccessEditor token={token} target={demoEditorTarget} close={() => setDemoEditorTarget(null)}
+      saved={async () => { setDemoEditorTarget(null); await refreshDemoRows(); }} /> : null}
+  </>;
   return (
     <SafeAreaView style={styles.screen}>
       <View style={styles.workspace}>
@@ -807,10 +999,33 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
         ) : (
           <>
             {section === 'management' ? management.isLoading ? <ScreenLoading label="Loading management" /> : management.data ? (
-              <ManagementOverview data={management.data} navigate={navigate} openUser={setSelectedUser}
-                openBooking={(id, bookingId) => { setSelectedBooking(bookingId); setSelectedUser(id); }} openTrip={(id) => {
-                setSection('trips'); setDraft(id); setSearch(id); setExpanded(id);
-              }} />
+              <>
+                <ManagementOverview data={management.data} navigate={navigate} openUser={setSelectedUser}
+                  openBooking={(id, bookingId) => { setSelectedBooking(bookingId); setSelectedUser(id); }} openTrip={(id) => {
+                  setSection('trips'); setDraft(id); setSearch(id); setExpanded(id);
+                }} />
+                <View style={styles.demoComponentsPanel}>
+                  <View style={styles.demoComponentsHeading}>
+                    <View><Text style={styles.heading}>Application components</Text><Text style={styles.label}>Right-click a component to set its access list.</Text></View>
+                  </View>
+                  {demoComponents.data?.map((component) => {
+                    const target = {
+                      entityType: component.entityType, entityId: component.entityId, title: component.title,
+                      demoMode: component.demoMode, authorizedUserCount: component.authorizedUserCount, updatedAt: component.updatedAt,
+                    } as const;
+                    const contextProps = Platform.OS === 'web' ? ({ onContextMenu: (event: any) => openDemoMenu(event, target) } as any) : {};
+                    return <View key={component.entityId} {...contextProps} style={styles.demoComponentRow}>
+                      <View style={styles.demoUserCopy}>
+                        <Text style={styles.demoComponentTitle}>{component.title}</Text>
+                        <Text style={styles.label}>{component.demoMode ? `Demo Mode · ${component.authorizedUserCount} authorized users` : 'Public visibility'}</Text>
+                      </View>
+                      <Pressable accessibilityRole="button" style={styles.demoComponentAction} onPress={() => setDemoEditorTarget({ ...target, x: 24, y: 24 })}>
+                        <Text style={styles.demoComponentActionText}>{component.demoMode ? 'Manage access' : 'Set access'}</Text>
+                      </Pressable>
+                    </View>;
+                  })}
+                </View>
+              </>
             ) : null : null}
             {section === 'payments' && totals ? (
               <View style={styles.metrics}>{Object.entries({
@@ -829,7 +1044,10 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
                 </Pressable>
               ))}</View>
             ) : null}
-            {section === 'destinations' ? <TrendingDestinationsEditor token={token} /> : null}
+            {section === 'destinations' ? <TrendingDestinationsEditor token={token} onDemoContextMenu={(event, destination) => openDemoMenu(event, {
+              entityType: 'DESTINATION', entityId: destination.id, title: destination.name,
+              demoMode: destination.demoMode, authorizedUserCount: destination.demoAuthorizedUserCount, updatedAt: destination.demoUpdatedAt,
+            })} /> : null}
             {section === 'management' || section === 'destinations' ? null : <>
             <View style={styles.search}>
               <TextInput style={[styles.input, styles.searchInput]} accessibilityLabel="Search records" placeholder="Search by name, account, or reference" value={draft} maxLength={120} onChangeText={setDraft} onSubmitEditing={() => { setSearch(draft.trim()); setExpanded(null); }} />
@@ -852,18 +1070,31 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
             {query.isLoading ? <ScreenLoading label="Loading records" /> : null}
             {section === 'payments' ? rows.map((row) => (
               <PaymentCard key={row.id} token={token} row={row} expanded={expanded === row.id} toggle={() => toggle(row.id)} refresh={() => payments.refetch()}
-                openOrganizer={() => { setSelectedBooking(null); setSelectedUser(row.organizer.id); }}>
+                openOrganizer={() => { setSelectedBooking(null); setSelectedUser(row.organizer.id); }}
+                onDemoContextMenu={(event: any) => openDemoMenu(event, {
+                  entityType: 'TRIP_BOOKING', entityId: row.bookingId, title: `Booking · ${row.tripName}`,
+                  demoMode: row.demoMode, authorizedUserCount: row.demoAuthorizedUserCount, updatedAt: row.demoUpdatedAt,
+                })}>
                 <PaymentDetails token={token} row={row} refresh={() => payments.refetch()} />
               </PaymentCard>
-            )) : entries.map((row) => (
-              <View key={row.id} style={styles.card}>
+            )) : entries.map((row) => {
+              const entityType: DemoEntityType = section === 'users' || section === 'organizers' ? 'USER' : section === 'trips' ? 'TRIP' : 'GUIDE';
+              const rowTarget = {
+                entityType, entityId: row.id, title: row.title, demoMode: row.demoMode,
+                authorizedUserCount: row.demoAuthorizedUserCount, updatedAt: row.demoUpdatedAt,
+              };
+              const contextProps = Platform.OS === 'web' ? ({ onContextMenu: (event: any) => openDemoMenu(event, rowTarget) } as any) : {};
+              return <View key={row.id} {...contextProps} style={styles.card}>
                 <Pressable style={styles.cardHeader} accessibilityRole="button" accessibilityState={{ expanded: expanded === row.id }} onPress={() => section === 'users' || section === 'organizers' ? setSelectedUser(row.id) : toggle(row.id)}>
+                  <View style={styles.directoryIdentity}>
                   <View style={styles.summary}>
                     <Text style={styles.heading}>{row.title}</Text>
                     {section === 'guides' ? <Text style={styles.label}>
                       {row.fields.verifiedStatus === 'VERIFIED' ? 'Guide approved' : row.fields.verifiedStatus === 'REJECTED' ? 'Guide rejected' : 'Guide pending'}
                       {' · '}{row.fields.licenseNumber ? `Licence ${display(String(row.fields.licenseReviewStatus ?? 'PENDING'))}` : 'No licence provided'}
                     </Text> : null}
+                  </View>
+                    <Text style={[styles.demoStatusBadge, row.demoMode ? styles.demoStatusRestricted : styles.demoStatusPublic]}>{row.demoMode ? `Demo · ${row.demoAuthorizedUserCount}` : 'Public'}</Text>
                   </View>
                   <Text style={styles.label}>{section === 'users' || section === 'organizers' ? 'Open user record' : expanded === row.id ? 'Hide details' : 'View details'}</Text>
                 </Pressable>
@@ -873,8 +1104,8 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
                   {typeof (row.fields.creatorId ?? row.fields.userId) === 'string' ? <Button title="Open related user record"
                     onPress={() => setSelectedUser(String(row.fields.creatorId ?? row.fields.userId))} /> : null}
                 </View> : null}
-              </View>
-            ))}
+              </View>;
+            })}
             {!query.isLoading && (section === 'payments' ? rows.length === 0 : entries.length === 0) ? (
               <ScreenEmpty title={section === 'payments' && filter === 'NEW' && !search ? 'No new payments' : 'No matching records'} />
             ) : null}
@@ -886,6 +1117,11 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
         )}
         </ScrollView>
       </View>
+      <DemoContextMenu token={token} target={demoMenuTarget} close={() => setDemoMenuTarget(null)}
+        edit={() => { if (demoMenuTarget) setDemoEditorTarget(demoMenuTarget); setDemoMenuTarget(null); }}
+        refresh={refreshDemoRows} />
+      {demoEditorTarget ? <DemoAccessEditor token={token} target={demoEditorTarget} close={() => setDemoEditorTarget(null)}
+        saved={async () => { setDemoEditorTarget(null); await refreshDemoRows(); }} /> : null}
     </SafeAreaView>
   );
 }
@@ -984,4 +1220,49 @@ const styles = StyleSheet.create({
   heading: { color: '#0f172a', fontWeight: '700', fontSize: 17 },
   label: { color: '#475569', fontSize: 13 },
   body: { color: '#172554', fontSize: 14 },
+  directoryIdentity: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 9 },
+  demoStatusBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 7, fontSize: 11, fontWeight: '800', overflow: 'hidden' },
+  demoStatusRestricted: { backgroundColor: '#ede9fe', color: '#5b21b6' },
+  demoStatusPublic: { backgroundColor: '#f1f5f9', color: '#475569' },
+  demoComponentsPanel: { gap: 10, padding: 16, borderRadius: 12, backgroundColor: '#fff', borderWidth: 1, borderColor: '#dbe3ee' },
+  demoComponentsHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingBottom: 6 },
+  demoComponentRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingVertical: 9, paddingHorizontal: 4 },
+  demoComponentTitle: { color: '#172554', fontSize: 14, fontWeight: '700' },
+  demoComponentAction: { paddingHorizontal: 11, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: '#cbd5e1' },
+  demoComponentActionText: { color: '#1d4ed8', fontSize: 12, fontWeight: '700' },
+  demoModalBackdrop: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 18, backgroundColor: 'rgba(15, 23, 42, 0.52)' },
+  demoModal: { width: '100%', maxWidth: 660, maxHeight: '92%', gap: 13, padding: 20, borderRadius: 16, backgroundColor: '#fff', borderWidth: 1, borderColor: '#dbe3ee' },
+  demoModalHeader: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: '#e2e8f0' },
+  demoModalTitleBlock: { flex: 1, gap: 5 },
+  demoEyebrow: { color: '#5b21b6', fontSize: 10, fontWeight: '800', letterSpacing: 1.1 },
+  demoModalTitle: { color: '#0f172a', fontWeight: '800', fontSize: 21 },
+  demoClose: { width: 35, height: 35, alignItems: 'center', justifyContent: 'center', borderRadius: 9, backgroundColor: '#f1f5f9' },
+  demoCloseText: { color: '#334155', fontSize: 24, lineHeight: 27 },
+  demoSelectionSummary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  demoCount: { minWidth: 30, textAlign: 'center', paddingVertical: 4, paddingHorizontal: 8, borderRadius: 8, color: '#5b21b6', backgroundColor: '#ede9fe', fontWeight: '800' },
+  demoSelectedList: { maxHeight: 155, borderRadius: 9, backgroundColor: '#f8fafc', paddingHorizontal: 9 },
+  demoCandidates: { maxHeight: 225, borderRadius: 9, backgroundColor: '#f8fafc', paddingHorizontal: 9 },
+  demoUserRow: { minHeight: 54, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#e2e8f0' },
+  demoUserCopy: { flex: 1, minWidth: 0, gap: 2 },
+  demoUserName: { color: '#172554', fontSize: 14, fontWeight: '700' },
+  demoUserSelected: { backgroundColor: '#eff6ff' },
+  demoSelectText: { color: '#1d4ed8', fontWeight: '700' },
+  demoSelectedText: { color: '#047857' },
+  demoRemove: { paddingHorizontal: 8, paddingVertical: 6 },
+  demoRemoveText: { color: '#b91c1c', fontWeight: '700', fontSize: 12 },
+  demoEmptyAccess: { padding: 12, color: '#475569', borderRadius: 8, backgroundColor: '#f8fafc' },
+  demoSearch: { borderWidth: 1, borderColor: '#94a3b8', color: '#0f172a', backgroundColor: '#fff', borderRadius: 8, padding: 11 },
+  demoActions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 9, paddingTop: 5 },
+  demoSecondaryButton: { minHeight: 42, justifyContent: 'center', paddingHorizontal: 15, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8 },
+  demoPrimaryButton: { minHeight: 42, justifyContent: 'center', paddingHorizontal: 16, borderRadius: 8, backgroundColor: '#172554' },
+  demoPrimaryText: { color: '#fff', fontWeight: '700' },
+  demoDisabled: { opacity: 0.55 },
+  demoError: { color: '#b91c1c', fontSize: 13 },
+  demoMenuBackdrop: { flex: 1 },
+  demoMenuDismiss: { ...StyleSheet.absoluteFill },
+  demoMenu: { position: 'absolute', width: 268, gap: 3, padding: 8, borderRadius: 10, backgroundColor: '#fff', borderWidth: 1, borderColor: '#dbe3ee', elevation: 9, shadowColor: '#0f172a', shadowOpacity: 0.16, shadowRadius: 15, shadowOffset: { width: 0, height: 6 } },
+  demoMenuTitle: { color: '#64748b', fontSize: 11, fontWeight: '700', paddingHorizontal: 9, paddingVertical: 6 },
+  demoMenuItem: { paddingHorizontal: 10, paddingVertical: 10, borderRadius: 7 },
+  demoMenuAction: { color: '#172554', fontWeight: '700', fontSize: 13 },
+  demoMenuDanger: { color: '#b91c1c', fontWeight: '700', fontSize: 13 },
 });

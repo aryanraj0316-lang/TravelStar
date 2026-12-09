@@ -47,6 +47,7 @@ async function createGuide(label: string): Promise<{ guideProfileId: string; tok
     });
   expect(res.status).toBeLessThan(300);
   createdGuideProfileIds.push(res.body.data.id);
+  await prisma.guideProfile.update({ where: { id: res.body.data.id }, data: { verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
   return { guideProfileId: res.body.data.id, token: account.token, userId: account.userId };
 }
 
@@ -121,7 +122,7 @@ describe('Guide reviews', () => {
     // Once the travel date has passed, the same booking is reviewable.
     await prisma.booking.update({
       where: { id: upcoming.id },
-      data: { travelDate: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000) },
+      data: { status: 'COMPLETED', travelDate: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000) },
     });
 
     const accepted = await request(app)

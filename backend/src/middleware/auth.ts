@@ -41,6 +41,7 @@ const PUBLIC_PATHS = new Set([
 // data (profile, wallet, notifications, chats, guide earnings, etc.), is
 // deliberately absent from both lists and stays behind a required token.
 const PUBLIC_GET_EXACT = new Set([
+  '/media/read', // separately authenticated, narrowly scoped media ticket
   '/trips',
   '/trips/nearby',
   '/guides',
