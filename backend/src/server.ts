@@ -15,6 +15,8 @@ import { startHazardFeedScheduler, stopHazardFeedScheduler } from './lib/hazard-
 import { startDestinationTrendsScheduler, stopDestinationTrendsScheduler } from './lib/destination-trends';
 import { seedReferenceDataIfEmpty } from './lib/seed-reference-data';
 import { applyPendingMigrations } from './lib/auto-migrate';
+import { assertDemoMediaPrivate } from './services/media-access';
+import { DEMO_ENTITY_TYPES, type DemoEntityType } from './services/demo-visibility';
 
 initObservability();
 
@@ -26,10 +28,16 @@ app.set('socketio', io);
 // The database schema must match this build before any request is served
 // (src/lib/auto-migrate.ts) — listening only after pending migrations are
 // applied. A failed migration must leave the old deployment serving traffic.
-void applyPendingMigrations().then(migrated => {
+void applyPendingMigrations().then(async migrated => {
   if (!migrated) {
     logger.error('[startup] Refusing traffic because database migrations failed');
     process.exit(1);
+  }
+  // Refuse to expose an existing restricted asset through a public origin.
+  const restrictions = await prisma.demoEntity.findMany({ select: { entityType: true, entityId: true } });
+  for (const restriction of restrictions) {
+    if (!(DEMO_ENTITY_TYPES as readonly string[]).includes(restriction.entityType)) throw new Error('Unknown Demo Mode restriction');
+    await assertDemoMediaPrivate(restriction.entityType as DemoEntityType, restriction.entityId);
   }
   startPrivacyMaintenance();
   server.listen(env.PORT, () => {

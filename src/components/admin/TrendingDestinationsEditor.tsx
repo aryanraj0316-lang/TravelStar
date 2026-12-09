@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Image, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Image, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ScreenEmpty, ScreenError, ScreenLoading } from '@/components/ui/ScreenState';
 import { errorToastMessage } from '@/lib/feedback';
@@ -85,7 +85,10 @@ function DestinationForm({ token, current, close, saved }: {
   );
 }
 
-export function TrendingDestinationsEditor({ token }: { token: string }) {
+export function TrendingDestinationsEditor({ token, onDemoContextMenu }: {
+  token: string;
+  onDemoContextMenu?: (event: any, destination: AdminTrendingDestination) => void;
+}) {
   const [current, setCurrent] = useState<AdminTrendingDestination | null>();
   const [notice, setNotice] = useState('');
   const catalogue = useQuery({ queryKey: ['admin-trending-destinations'], queryFn: () => apiService.getAdminTrendingDestinations(token) });
@@ -101,13 +104,17 @@ export function TrendingDestinationsEditor({ token }: { token: string }) {
         <Pressable style={styles.button} accessibilityRole="button" onPress={() => setCurrent(null)}><Text style={styles.action}>Add destination</Text></Pressable>
       </View>
       {catalogue.data?.length ? catalogue.data.map((row) => (
-        <Pressable key={row.id} style={[styles.panel, styles.headingRow]} accessibilityRole="button" accessibilityLabel={`Edit ${row.name}`} onPress={() => setCurrent(row)}>
+        <Pressable key={row.id} {...(Platform.OS === 'web' && onDemoContextMenu ? ({ onContextMenu: (event: any) => onDemoContextMenu(event, row) } as any) : {})}
+          style={[styles.panel, styles.headingRow]} accessibilityRole="button" accessibilityLabel={`Edit ${row.name}`} onPress={() => setCurrent(row)}>
           <Image source={{ uri: row.image }} style={styles.thumbnail} />
           <View style={styles.identity}>
             <Text style={styles.heading}>{row.name}</Text>
             <Text style={styles.label}>{row.location || row.tags} · {row.rating.toFixed(1)} stars</Text>
           </View>
-          <Text style={[styles.badge, row.trending && styles.live]}>{row.trending ? `Trending · ${row.trendingOrder}` : 'Hidden'}</Text>
+          <View style={styles.rowBadges}>
+            <Text style={[styles.badge, row.trending && styles.live]}>{row.trending ? `Trending · ${row.trendingOrder}` : 'Hidden'}</Text>
+            <Text style={[styles.badge, row.demoMode && styles.demo]}>{row.demoMode ? `Demo · ${row.demoAuthorizedUserCount}` : 'Public'}</Text>
+          </View>
         </Pressable>
       )) : <ScreenEmpty title="No destinations yet" />}
     </View>
@@ -133,6 +140,8 @@ const styles = StyleSheet.create({
   preview: { width: '100%', maxWidth: 400, height: 150, borderRadius: 8, backgroundColor: '#e2e8f0' },
   thumbnail: { width: 64, height: 48, borderRadius: 7, backgroundColor: '#e2e8f0' },
   identity: { flex: 1, gap: 4 },
+  rowBadges: { alignItems: 'flex-end', gap: 5 },
+  demo: { backgroundColor: '#ede9fe', color: '#5b21b6' },
   badge: { color: '#475569', backgroundColor: '#f1f5f9', borderRadius: 8, padding: 7, fontSize: 12, fontWeight: '700' },
   live: { color: '#166534', backgroundColor: '#dcfce7' },
 });

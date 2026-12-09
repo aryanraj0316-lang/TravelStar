@@ -7,6 +7,7 @@ import { logger } from '../../lib/logger';
 import { requireUserId } from '../../lib/auth-context';
 import { attachmentRef, decodeChatImage, readAttachment, visibleChatMedia } from '../../services/chat-attachments';
 import { audienceForMessage, recordDelivery, statusesForOwnMessages } from '../../services/message-status';
+import { canAccessDemoChatRoom, canAccessDemoComponent, canAccessDemoEntity, emitDemoAwareChatRoomEvent, emitDemoAwareUserEvent, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
 
@@ -29,6 +30,10 @@ async function assertChatRoomMember(
   chatRoomId: string,
   userId: string,
 ): Promise<boolean> {
+  if (!(await canAccessDemoChatRoom(chatRoomId, userId))) {
+    res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Chat room not found.' } });
+    return false;
+  }
   let membership = await prisma.chatRoomMember.findUnique({
     where: { chatRoomId_userId: { chatRoomId, userId } },
   });
@@ -66,12 +71,17 @@ async function assertChatRoomMember(
 router.get('/', async (req, res) => {
   const tokenUserId = requireUserId(req);
   const visibility = await safetySets(tokenUserId);
+  const admin = isDemoAdministrator(req);
+  const [hiddenTrips, hiddenUsers] = await Promise.all([
+    hiddenDemoEntityIds('TRIP', tokenUserId, admin), hiddenDemoEntityIds('USER', tokenUserId, admin),
+  ]);
 
   try {
     // Ensure all trips where user is creator or confirmed member have a ChatRoom & ChatRoomMember
     const userTrips = await prisma.trip.findMany({
       where: {
         status: { not: 'CANCELLED' },
+        id: { notIn: hiddenTrips }, creatorId: { notIn: hiddenUsers },
         OR: [{ creatorId: tokenUserId }, { members: { some: { userId: tokenUserId } } }],
       },
       include: { chatRoom: true },
@@ -91,7 +101,7 @@ router.get('/', async (req, res) => {
       });
     }
 
-    const memberships = await prisma.chatRoomMember.findMany({
+    const allMemberships = await prisma.chatRoomMember.findMany({
       where: { userId: tokenUserId },
       include: {
         chatRoom: {
@@ -119,6 +129,9 @@ router.get('/', async (req, res) => {
         },
       },
     });
+    const membershipAllowed = await Promise.all(allMemberships.map((membership) =>
+      canAccessDemoChatRoom(membership.chatRoomId, tokenUserId, admin)));
+    const memberships = allMemberships.filter((_, index) => membershipAllowed[index]);
 
     // Single query for unread counts across every room instead of one
     // `count()` per room (docs/REMEDIATION.md §5.9) — the per-room
@@ -263,17 +276,28 @@ router.post('/inquiry', async (req, res) => {
   try {
     const trip = await prisma.trip.findUnique({
       where: { id: tripId },
-      select: { id: true, name: true, creatorId: true, status: true },
+      select: { id: true, name: true, creatorId: true, status: true, privacy: true },
     });
     if (!trip || trip.status === 'CANCELLED') {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
     }
-    if (await blockedBetween(tokenUserId, trip.creatorId)) return res.status(403).json({ ok: false, error: { code: 'CONTACT_BLOCKED', message: 'Direct contact is unavailable.' } });
+    if (!(await canAccessDemoEntity('TRIP', trip.id, tokenUserId)) ||
+        !(await canAccessDemoEntity('USER', trip.creatorId, tokenUserId)) ||
+        !(await canAccessDemoComponent('trip.publicListings', tokenUserId))) {
+      return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
+    }
     if (trip.creatorId === tokenUserId) {
       return res
         .status(400)
         .json({ ok: false, error: { code: 'SELF_INQUIRY', message: 'This is your own trip.' } });
     }
+
+    if (trip.privacy !== 'PUBLIC' && !(await prisma.tripMember.findUnique({
+      where: { tripId_userId: { tripId, userId: tokenUserId } }, select: { id: true },
+    }))) {
+      return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
+    }
+    if (await blockedBetween(tokenUserId, trip.creatorId)) return res.status(403).json({ ok: false, error: { code: 'CONTACT_BLOCKED', message: 'Direct contact is unavailable.' } });
 
     const existing = await prisma.chatRoom.findUnique({
       where: { inquiryTripId_inquiryUserId: { inquiryTripId: tripId, inquiryUserId: tokenUserId } },
@@ -329,6 +353,9 @@ router.post('/dm', async (req, res) => {
 
   try {
     if (await blockedBetween(tokenUserId, otherUserId)) return res.status(403).json({ ok: false, error: { code: 'CONTACT_BLOCKED', message: 'Direct contact is unavailable.' } });
+    if (!(await canAccessDemoEntity('USER', otherUserId, tokenUserId))) {
+      return res.status(404).json({ ok: false, error: { code: 'USER_NOT_FOUND', message: 'User not found.' } });
+    }
     const otherUser = await prisma.user.findUnique({ where: { id: otherUserId }, select: { id: true } });
     if (!otherUser) {
       return res.status(404).json({ ok: false, error: { code: 'USER_NOT_FOUND', message: 'User not found.' } });
@@ -649,12 +676,12 @@ router.post('/:id/read', async (req, res) => {
     const io = req.app.get('socketio');
 
     // Notify user's personal socket room to refresh notifications badge immediately
-    io?.to(tokenUserId).emit('notificationRead', { chatRoomId: id });
+    await emitDemoAwareUserEvent(io, [tokenUserId], 'notificationRead', { chatRoomId: id }, { chatRoomId: id });
 
     // One batched event, not one per message: opening a room with 200
     // unread would otherwise fan out 200 socket emits to update ticks.
     if (messagesToRead.length > 0) {
-      io?.to(id).emit('messageRead', {
+      await emitDemoAwareChatRoomEvent(io, id, 'messageRead', {
         roomId: id,
         messageIds: messagesToRead.map((m) => m.id),
         userId: tokenUserId,
@@ -692,11 +719,11 @@ router.post('/delivered', async (req, res) => {
       const newlyDelivered = await recordDelivery(chatRoomId, tokenUserId);
       if (newlyDelivered.length === 0) continue;
       total += newlyDelivered.length;
-      io?.to(chatRoomId).emit('messageDelivered', {
+      await emitDemoAwareChatRoomEvent(io, chatRoomId, 'messageDelivered', {
         roomId: chatRoomId,
         messageIds: newlyDelivered,
         userId: tokenUserId,
-      });
+      }, tokenUserId);
     }
 
     return res.status(200).json({ ok: true, data: { delivered: total, rooms: memberships.length } });
@@ -723,7 +750,7 @@ router.post('/:id/delivered', async (req, res) => {
     const newlyDelivered = await recordDelivery(id, tokenUserId);
     if (newlyDelivered.length > 0) {
       const io = req.app.get('socketio');
-      io?.to(id).emit('messageDelivered', { roomId: id, messageIds: newlyDelivered, userId: tokenUserId });
+      await emitDemoAwareChatRoomEvent(io, id, 'messageDelivered', { roomId: id, messageIds: newlyDelivered, userId: tokenUserId }, tokenUserId);
     }
 
     return res.status(200).json({ ok: true, data: { delivered: newlyDelivered.length } });
@@ -806,7 +833,7 @@ router.delete('/:id/messages/:messageId', async (req, res) => {
     await prisma.message.delete({ where: { id: messageId } });
 
     const io = req.app.get('socketio');
-    io?.to(id).emit('messageDeleted', { roomId: id, messageId });
+    await emitDemoAwareChatRoomEvent(io, id, 'messageDeleted', { roomId: id, messageId });
 
     return res.status(200).json({ ok: true, data: { messageId } });
   } catch (err) {
@@ -924,7 +951,20 @@ router.post('/attachments', async (req, res) => {
   let bytes: Buffer;
   try { bytes = decodeChatImage(parsed.data.base64, parsed.data.contentType); }
   catch { return res.status(400).json({ ok: false, error: { code: 'INVALID_IMAGE', message: 'Choose a JPEG, PNG or WebP image under 5 MB.' } }); }
-  const asset = await prisma.chatAttachment.create({ data: { ownerId: userId, chatRoomId: parsed.data.chatRoomId, contentType: parsed.data.contentType, bytes } });
+  const asset = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
+    const counts = await tx.chatAttachment.findMany({
+      where: { ownerId: userId, createdAt: { gte: new Date(Date.now() - 86_400_000) } },
+      select: { attachedAt: true },
+      take: 40,
+    });
+    if (counts.length >= 40 || counts.filter((entry) => !entry.attachedAt).length >= 10) return null;
+    return tx.chatAttachment.create({
+      data: { ownerId: userId, chatRoomId: parsed.data.chatRoomId, contentType: parsed.data.contentType, bytes },
+      select: { id: true },
+    });
+  });
+  if (!asset) return res.status(429).json({ ok: false, error: { code: 'RATE_LIMITED', message: 'Photo upload limit reached. Send your pending photos or try again later.' } });
   res.set('Cache-Control', 'no-store');
   return res.status(201).json({ ok: true, data: { mediaUrl: attachmentRef(asset.id) } });
 });

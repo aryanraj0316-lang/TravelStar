@@ -8,12 +8,27 @@ import { sendPushToUsers } from '../../lib/push';
 import { admitAllocatedMember, holdSeatsForRequest } from '../../services/trip-membership';
 import { amountForRequest, announceMemberJoined, displayName } from '../../services/trip-payments';
 import { cancelBooking, computeRefundQuote } from '../../services/trip-cancellation';
+import { canAccessDemoChatRoom, canAccessDemoEntity, emitDemoAwareNotification, isDemoAdministrator } from '../../services/demo-visibility';
 
 // Mounted at /api/v1/trips alongside trips.ts.
 //
 // Organizer side:  pending-allocations → verify-token → approve-and-allocate
 // Traveller side:  my-booking (Trip Pass) → cancellation-quote → cancel-booking
 const router = Router();
+
+router.param('tripId', (req, res, next, tripId) => {
+  void (async () => {
+    const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { id: true, creatorId: true } });
+    if (!trip) return next();
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoEntity('TRIP', tripId, userId, admin)) ||
+        !(await canAccessDemoEntity('USER', trip.creatorId, userId, admin))) {
+      return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
+    }
+    return next();
+  })().catch(next);
+});
 
 const tripParams = z.object({ tripId: z.string().uuid() });
 
@@ -83,12 +98,17 @@ router.get('/:tripId/pending-allocations', async (req, res) => {
         select: { day: true, title: true },
       }),
     ]);
+    const callerId = requireUserId(req);
+    const visibleRequests = (await Promise.all(requests.map(async (request) =>
+      await canAccessDemoEntity('USER', request.userId, callerId, isDemoAdministrator(req)) &&
+      await canAccessDemoEntity('TRIP_BOOKING', request.id, callerId, isDemoAdministrator(req)))));
+    const permittedRequests = requests.filter((_, index) => visibleRequests[index]);
 
     const data = {
       trip: { id: trip.id, name: trip.name, startDate: trip.startDate.toISOString() },
       stops,
       itineraryDays: days,
-      travellers: requests.map((r) => ({
+      travellers: permittedRequests.map((r) => ({
         joinRequestId: r.id,
         userId: r.userId,
         name: displayName(r.user),
@@ -136,6 +156,10 @@ router.post('/:tripId/verify-token', async (req, res) => {
     include: { paymentOrder: true },
   });
   if (!jr || jr.tripId !== trip.id) return fail(res, 404, 'NOT_FOUND', 'Booking not found on this trip.');
+  if (!(await canAccessDemoEntity('USER', jr.userId, requireUserId(req), isDemoAdministrator(req))) ||
+      !(await canAccessDemoEntity('TRIP_BOOKING', jr.id, requireUserId(req), isDemoAdministrator(req)))) {
+    return fail(res, 404, 'NOT_FOUND', 'Booking not found on this trip.');
+  }
   const order = jr.paymentOrder;
   if (!order?.verificationToken || order.status !== 'CAPTURED') {
     return fail(res, 409, 'NOT_PAID', 'This booking has no captured payment to verify.');
@@ -204,6 +228,10 @@ router.post('/:tripId/approve-and-allocate', async (req, res) => {
       include: { paymentOrder: true, trip: { select: { budget: true } } },
     });
     if (!jr || jr.tripId !== trip.id) return fail(res, 404, 'NOT_FOUND', 'Booking not found on this trip.');
+    if (!(await canAccessDemoEntity('USER', jr.userId, requireUserId(req), isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('TRIP_BOOKING', jr.id, requireUserId(req), isDemoAdministrator(req)))) {
+      return fail(res, 404, 'NOT_FOUND', 'Booking not found on this trip.');
+    }
 
     const order = jr.paymentOrder;
     const isPaid = order?.status === 'CAPTURED' || amountForRequest(jr, jr.trip.budget).gt(0);
@@ -266,7 +294,9 @@ router.post('/:tripId/approve-and-allocate', async (req, res) => {
       await announceMemberJoined({ chatRoomId, userId: jr.userId, tripId: trip.id, io }).catch((err) =>
         logger.warn('[TripBookings] Join announcement failed (non-fatal):', err),
       );
-      io?.to(jr.userId).emit('addedToChat', { tripId: trip.id, chatRoomId, tripName: trip.name });
+      if (await canAccessDemoChatRoom(chatRoomId, jr.userId)) {
+        io?.to(jr.userId).emit('addedToChat', { tripId: trip.id, chatRoomId, tripName: trip.name });
+      }
     }
 
     const title = `Booking confirmed — ${trip.name}`;
@@ -286,7 +316,7 @@ router.post('/:tripId/approve-and-allocate', async (req, res) => {
       const created = await prisma.notification.create({
         data: { userId: jr.userId, type: 'TRIP', category: 'JOIN_ACCEPTED', title, content, time: 'Just now', unread: true, tripId: trip.id },
       });
-      io?.to(jr.userId).emit('notificationReceived', {
+      await emitDemoAwareNotification(io, jr.userId, {
         id: created.id,
         userId: jr.userId,
         type: 'TRIP',
@@ -344,6 +374,10 @@ router.get('/:tripId/my-booking', async (req, res) => {
       },
     });
     if (!jr) return fail(res, 404, 'NOT_FOUND', 'You have no booking on this trip.');
+    if (!(await canAccessDemoEntity('TRIP_BOOKING', jr.id, userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('USER', userId, userId, isDemoAdministrator(req)))) {
+      return fail(res, 404, 'NOT_FOUND', 'You have no booking on this trip.');
+    }
 
     const member =
       jr.status === 'CONFIRMED'
@@ -431,6 +465,14 @@ router.post('/:tripId/cancel-booking', async (req, res) => {
   const userId = requireUserId(req);
 
   try {
+    const booking = await prisma.joinRequest.findUnique({
+      where: { tripId_userId: { tripId: params.data.tripId, userId } },
+      select: { id: true },
+    });
+    if (!booking) return fail(res, 404, 'NOT_FOUND', 'You have no booking on this trip.');
+    if (!(await canAccessDemoEntity('TRIP_BOOKING', booking.id, userId, isDemoAdministrator(req)))) {
+      return fail(res, 404, 'NOT_FOUND', 'You have no booking on this trip.');
+    }
     const result = await cancelBooking({ tripId: params.data.tripId, userId, io: req.app.get('socketio') });
     if (!result.ok) {
       if (result.reason === 'NOT_FOUND') return fail(res, 404, 'NOT_FOUND', 'You have no booking on this trip.');

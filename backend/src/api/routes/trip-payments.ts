@@ -22,6 +22,7 @@ import {
   type PaymentOutcome,
 } from '../../services/trip-payments';
 import { parseStoredTravellerDetails } from '../../lib/traveller-details';
+import { canAccessDemoEntity, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
 
@@ -112,6 +113,28 @@ async function hasTravellerDetails(joinRequestId: string): Promise<boolean> {
   return !row || parseStoredTravellerDetails(row.travellerDetails) !== null;
 }
 
+/** Apply Demo Mode restrictions to the booking and every linked person/trip.
+ * The route still performs its ordinary ownership and booking-state checks. */
+async function canAccessJoinRequestDemo(req: Request, joinRequestId: string, userId: string): Promise<boolean> {
+  const row = await prisma.joinRequest.findUnique({
+    where: { id: joinRequestId },
+    select: { id: true, userId: true, tripId: true, trip: { select: { creatorId: true } } },
+  });
+  if (!row) return false;
+  const admin = isDemoAdministrator(req);
+  const [bookingAllowed, tripAllowed, travellerAllowed, organizerAllowed] = await Promise.all([
+    canAccessDemoEntity('TRIP_BOOKING', row.id, userId, admin),
+    canAccessDemoEntity('TRIP', row.tripId, userId, admin),
+    canAccessDemoEntity('USER', row.userId, userId, admin),
+    canAccessDemoEntity('USER', row.trip.creatorId, userId, admin),
+  ]);
+  return bookingAllowed && tripAllowed && travellerAllowed && organizerAllowed;
+}
+
+function demoAccessDenied(res: Response) {
+  return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Booking or payment order not found.' } });
+}
+
 function validationError(res: Response, issues: z.ZodIssue[]) {
   return res.status(400).json({
     ok: false,
@@ -148,6 +171,7 @@ router.post('/initiate', async (req: Request, res: Response) => {
   if (joinRequest.userId !== userId) {
     return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Forbidden' } });
   }
+  if (!(await canAccessJoinRequestDemo(req, joinRequestId, userId))) return demoAccessDenied(res);
 
   if (joinRequest.status !== 'PAYMENT_PENDING') {
     return res.status(400).json({
@@ -235,6 +259,7 @@ router.post('/verify', async (req: Request, res: Response) => {
   if (!parsed.success) return validationError(res, parsed.error.issues);
 
   const { razorpayOrderId, razorpayPaymentId, razorpaySignature } = parsed.data;
+  const userId = requireUserId(req);
 
   const valid = verifyRazorpaySignature(razorpayOrderId, razorpayPaymentId, razorpaySignature);
   if (!valid) {
@@ -244,11 +269,13 @@ router.post('/verify', async (req: Request, res: Response) => {
     });
   }
 
+  const paymentOrder = await prisma.tripPaymentOrder.findUnique({ where: { razorpayOrderId } });
+  if (!paymentOrder || paymentOrder.userId !== userId || !(await canAccessJoinRequestDemo(req, paymentOrder.joinRequestId, userId))) {
+    return demoAccessDenied(res);
+  }
+
   if (env.NODE_ENV !== 'test') {
-    const order = await prisma.tripPaymentOrder.findUnique({ where: { razorpayOrderId } });
-    if (!order || order.userId !== requireUserId(req)) {
-      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Payment order not found.' } });
-    }
+    const order = paymentOrder;
     const payment = await razorpayClient().payments.fetch(razorpayPaymentId);
     if (payment.status !== 'captured' || payment.order_id !== razorpayOrderId ||
         payment.currency !== 'INR' || Number(payment.amount) !== Math.round(Number(order.amount) * 100)) {
@@ -278,6 +305,7 @@ router.post('/wallet-pay', async (req: Request, res: Response) => {
   const { joinRequestId } = parsed.data;
   const userId = requireUserId(req);
 
+  if (!(await canAccessJoinRequestDemo(req, joinRequestId, userId))) return demoAccessDenied(res);
   if (!(await hasTravellerDetails(joinRequestId))) return res.status(409).json(DETAILS_REQUIRED);
   if (await bookingClosed(joinRequestId)) return res.status(409).json(BOOKING_CLOSED);
   const result = await payFromWallet(joinRequestId, userId, req.app.get('socketio'));
@@ -305,6 +333,7 @@ router.post('/pay', async (req: Request, res: Response) => {
       error: { code: 'TEST_PAYMENTS_DISABLED', message: 'Please pay to complete your booking.' },
     });
   }
+  if (!(await canAccessJoinRequestDemo(req, joinRequestId, userId))) return demoAccessDenied(res);
   if (!(await hasTravellerDetails(joinRequestId))) return res.status(409).json(DETAILS_REQUIRED);
   if (await bookingClosed(joinRequestId)) return res.status(409).json(BOOKING_CLOSED);
   const result = await payDirect(joinRequestId, userId, req.app.get('socketio'));
@@ -318,6 +347,12 @@ router.post('/pay', async (req: Request, res: Response) => {
 // money it records, and nothing extra has to be written when a payment lands.
 router.get('/receipts', async (req: Request, res: Response) => {
   const userId = requireUserId(req);
+  const admin = isDemoAdministrator(req);
+  const [hiddenBookings, hiddenTrips, hiddenUsers] = await Promise.all([
+    hiddenDemoEntityIds('TRIP_BOOKING', userId, admin),
+    hiddenDemoEntityIds('TRIP', userId, admin),
+    hiddenDemoEntityIds('USER', userId, admin),
+  ]);
 
   try {
     const orders = await prisma.tripPaymentOrder.findMany({
@@ -325,7 +360,12 @@ router.get('/receipts', async (req: Request, res: Response) => {
         // Refunded orders stay on the list: the payment happened, and the
         // refund line is part of the same receipt.
         status: { in: ['CAPTURED', 'REFUNDED', 'PARTIALLY_REFUNDED'] },
-        OR: [{ userId }, { joinRequest: { trip: { creatorId: userId } } }],
+        joinRequestId: { notIn: hiddenBookings },
+        joinRequest: { tripId: { notIn: hiddenTrips }, trip: { creatorId: { notIn: hiddenUsers } } },
+        OR: [
+          { userId, user: { id: { notIn: hiddenUsers } } },
+          { joinRequest: { trip: { creatorId: userId } } },
+        ],
       },
       orderBy: { updatedAt: 'desc' },
       include: {
@@ -410,6 +450,7 @@ router.get('/order/:joinRequestId', async (req: Request, res: Response) => {
   if (joinRequest.userId !== userId && joinRequest.trip.creatorId !== userId) {
     return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Forbidden' } });
   }
+  if (!(await canAccessJoinRequestDemo(req, joinRequestId, userId))) return demoAccessDenied(res);
 
   const order = joinRequest.paymentOrder;
   // Same per-person × partySize rule as /initiate — shown before an order

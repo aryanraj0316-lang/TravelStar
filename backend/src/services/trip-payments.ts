@@ -6,6 +6,7 @@ import { formatTravellerDetails, parseStoredTravellerDetails } from '../lib/trav
 import { env } from '../config/env';
 import { portalAdminConfigured } from './admin-portal-session';
 import { logger } from '../lib/logger';
+import { canAccessDemoChatRoom, emitDemoAwareChatRoomEvent, emitDemoAwareNotification } from './demo-visibility';
 import { holdSeatsForRequest } from './trip-membership';
 import { NO_REVERSAL, restorePayoutAfterFailedRefund, reverseForRefund, type Reversal } from './organizer-payouts';
 import { sendPushToUsers } from '../lib/push';
@@ -793,7 +794,7 @@ async function notifyTraveller(
         tripId: opts.tripId ?? null,
       },
     });
-    opts.io?.to(userId).emit('notificationReceived', {
+    await emitDemoAwareNotification(opts.io, userId, {
       id: created.id,
       userId,
       type: 'TRIP',
@@ -844,7 +845,8 @@ async function dispatchPaymentCompletedNotifications(orderId: string, io?: Socke
       io,
     });
 
-    if (trip.chatRoom && (order.gateway === 'RAZORPAY' || order.payoutUpiId)) {
+    if (trip.chatRoom && (order.gateway === 'RAZORPAY' || order.payoutUpiId) &&
+        await canAccessDemoChatRoom(trip.chatRoom.id, order.userId)) {
       io?.to(order.userId).emit('addedToChat', { tripId: trip.id, chatRoomId: trip.chatRoom.id, tripName: trip.name });
     }
     if (trip.creatorId === order.userId) return;
@@ -858,7 +860,7 @@ async function dispatchPaymentCompletedNotifications(orderId: string, io?: Socke
         },
       });
       if (receipt) {
-        io?.to(order.userId).emit('notificationReceived', receipt);
+        await emitDemoAwareNotification(io, order.userId, receipt);
         await sendPushToUsers([order.userId], 'TRIP', {
           title: receipt.title,
           body: 'Your payment is verified. You can enter the trip group chat.',
@@ -870,7 +872,7 @@ async function dispatchPaymentCompletedNotifications(orderId: string, io?: Socke
         orderBy: { createdAt: 'desc' },
       });
       if (alert) {
-        io?.to(trip.creatorId).emit('notificationReceived', alert);
+        await emitDemoAwareNotification(io, trip.creatorId, alert);
         await sendPushToUsers([trip.creatorId], 'TRIP', {
           title: alert.title,
           body: 'A traveller booked your trip. Yatrenzo will send your share by UPI.',
@@ -904,7 +906,7 @@ async function dispatchPaymentCompletedNotifications(orderId: string, io?: Socke
         subjectUserId: order.userId,
       },
     });
-    io?.to(trip.creatorId).emit('notificationReceived', {
+    await emitDemoAwareNotification(io, trip.creatorId, {
       id: created.id,
       userId: trip.creatorId,
       type: 'TRIP',
@@ -957,7 +959,7 @@ export async function announceMemberJoined(opts: {
     },
   });
 
-  io?.to(chatRoomId).emit('messageReceived', {
+  await emitDemoAwareChatRoomEvent(io, chatRoomId, 'messageReceived', {
     roomId: chatRoomId,
     message: {
       id: saved.id,
@@ -969,7 +971,7 @@ export async function announceMemberJoined(opts: {
       mediaType: 'NONE',
       isSystem: true,
     },
-  });
+  }, userId);
 }
 
 export { notifyTraveller };

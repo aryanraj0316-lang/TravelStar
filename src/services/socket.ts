@@ -97,6 +97,9 @@ class SocketService {
       // Catch up identity edits made while this device was offline.
       this.socket.on('connect', () => eventBus.emit('profileChanged', { userId: '' }));
       this.socket.on('safetyChanged', () => eventBus.emit('safetyChanged', undefined));
+      // Contains no entity details. It only tells clients to discard cached
+      // server data after an administrator changes a Demo Mode allowlist.
+      this.socket.on('demoVisibilityChanged', () => eventBus.emit('demoVisibilityChanged', undefined));
       this.socket.on('profileChanged', (data: { userId: string }) => eventBus.emit('profileChanged', data));
 
       this.socket.on(

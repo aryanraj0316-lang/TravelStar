@@ -2,6 +2,7 @@ import { Decimal } from '@prisma/client/runtime/library';
 import type { Server as SocketIOServer } from 'socket.io';
 import prisma from './db';
 import { logger } from '../lib/logger';
+import { emitDemoAwareNotification } from './demo-visibility';
 import { releaseSeatAndLeave, SEAT_HOLDING_STATUSES } from './trip-membership';
 import { currentPaymentOrder, displayName, notifyTraveller, refundOrder } from './trip-payments';
 import { sendPushToUsers } from '../lib/push';
@@ -198,7 +199,7 @@ async function notifyCancellation(opts: {
       await prisma.notification.create({
         data: { userId: trip.creatorId, subjectUserId: opts.userId, type: 'TRIP', title, content, time: 'Just now', unread: true, tripId: opts.tripId },
       });
-      opts.io?.to(trip.creatorId).emit('notificationReceived', {
+      await emitDemoAwareNotification(opts.io, trip.creatorId, {
         id: `notif-${Date.now()}`,
         userId: trip.creatorId,
         type: 'TRIP',

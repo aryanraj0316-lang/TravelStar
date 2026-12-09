@@ -12,10 +12,44 @@ import { prepareReviewAccess } from '../../services/review-access';
 import { isRazorpayConfigured } from '../../services/trip-payments';
 import { isEmailConfigured } from '../../services/email';
 import { legacyChatKey } from '../../lib/object-storage';
+import {
+  canAccessDemoChatRoom, canAccessDemoComponent, canAccessDemoEntity, demoReviewVisibilityWhere, hiddenDemoEntityIds, isDemoAdministrator,
+} from '../../services/demo-visibility';
 
 const router = Router();
 const uuid = z.string().uuid();
 const targetSchema = z.object({ kind: z.enum(CONTENT_KINDS), targetId: uuid });
+
+async function demoAllowsSafetyTarget(kind: (typeof CONTENT_KINDS)[number], targetId: string, viewerId: string, admin: boolean) {
+  const componentId = kind === 'STORY' ? 'stories.publicFeed'
+    : kind === 'TRIP' ? 'trip.publicListings'
+      : ['GUIDE', 'REEL', 'REVIEW'].includes(kind) ? 'guide.publicListings'
+        : null;
+  if (componentId && !(await canAccessDemoComponent(componentId, viewerId, admin))) return false;
+  const target = await resolveSafetyTarget(kind, targetId, viewerId);
+  if (!target) return false;
+  if (target.authorId && !(await canAccessDemoEntity('USER', target.authorId, viewerId, admin))) return false;
+  switch (kind) {
+    case 'USER': return canAccessDemoEntity('USER', targetId, viewerId, admin);
+    case 'STORY': return canAccessDemoEntity('STORY', targetId, viewerId, admin);
+    case 'TRIP': return canAccessDemoEntity('TRIP', targetId, viewerId, admin);
+    case 'GUIDE': return canAccessDemoEntity('GUIDE', targetId, viewerId, admin);
+    case 'REEL': {
+      const reel = await prisma.guideReel.findUnique({ where: { id: targetId }, select: { guideProfileId: true } });
+      return Boolean(reel && await canAccessDemoEntity('GUIDE', reel.guideProfileId, viewerId, admin));
+    }
+    case 'MESSAGE': {
+      const message = await prisma.message.findUnique({ where: { id: targetId }, select: { chatRoomId: true } });
+      return Boolean(message && await canAccessDemoChatRoom(message.chatRoomId, viewerId, admin));
+    }
+    case 'REVIEW': {
+      const review = await prisma.review.findUnique({ where: { id: targetId }, select: { guideProfileId: true } });
+      return Boolean(review && await canAccessDemoEntity('GUIDE', review.guideProfileId, viewerId, admin));
+    }
+    case 'POST':
+    case 'COMMENT': return true;
+  }
+}
 const activateLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 5 });
 
 router.post('/activate', activateLimiter, async (req, res) => {
@@ -36,8 +70,9 @@ router.post('/activate', activateLimiter, async (req, res) => {
 router.get('/target', async (req, res) => {
   const parsed = targetSchema.safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ ok: false });
-  const target = await resolveSafetyTarget(parsed.data.kind, parsed.data.targetId, requireUserId(req));
-  if (!target) return res.status(404).json({ ok: false });
+  const viewerId = requireUserId(req);
+  const target = await resolveSafetyTarget(parsed.data.kind, parsed.data.targetId, viewerId);
+  if (!target || !(await demoAllowsSafetyTarget(parsed.data.kind, parsed.data.targetId, viewerId, isDemoAdministrator(req)))) return res.status(404).json({ ok: false });
   res.json({ ok: true, data: { id: parsed.data.targetId, label: target.label, authorId: target.authorId } });
 });
 
@@ -63,7 +98,9 @@ router.get('/review-access', async (req, res) => {
 });
 
 router.get('/blocks', async (req, res) => {
-  const rows = await prisma.userBlock.findMany({ where: { blockerId: requireUserId(req) }, include: { blocked: { select: { profile: { select: { firstName: true, lastName: true } } } } }, orderBy: { createdAt: 'desc' } });
+  const blockerId = requireUserId(req);
+  const hiddenUsers = await hiddenDemoEntityIds('USER', blockerId, isDemoAdministrator(req));
+  const rows = await prisma.userBlock.findMany({ where: { blockerId, blockedId: { notIn: hiddenUsers } }, include: { blocked: { select: { profile: { select: { firstName: true, lastName: true } } } } }, orderBy: { createdAt: 'desc' } });
   res.json({ ok: true, data: rows.map(b => ({ userId: b.blockedId, name: `${b.blocked.profile?.firstName ?? 'Member'} ${b.blocked.profile?.lastName ?? ''}`.trim() })) });
 });
 
@@ -72,6 +109,9 @@ router.post('/blocks', async (req, res) => {
   const blockerId = requireUserId(req);
   if (!parsed.success || parsed.data === blockerId) return res.status(400).json({ ok: false, error: { code: 'INVALID_USER', message: 'Select another user to block.' } });
   const blockedId = parsed.data;
+  if (!(await canAccessDemoEntity('USER', blockedId, blockerId, isDemoAdministrator(req)))) {
+    return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'User not found.' } });
+  }
   if (!await prisma.user.findUnique({ where: { id: blockedId }, select: { id: true } })) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'User not found.' } });
   await prisma.userBlock.upsert({ where: { blockerId_blockedId: { blockerId, blockedId } }, create: { blockerId, blockedId }, update: {} });
   req.app.get('socketio')?.to(blockerId).emit('safetyChanged');
@@ -82,7 +122,11 @@ router.post('/blocks', async (req, res) => {
 router.delete('/blocks/:id', async (req, res) => {
   const parsed = uuid.safeParse(req.params.id);
   if (!parsed.success) return res.status(400).json({ ok: false });
-  await prisma.userBlock.deleteMany({ where: { blockerId: requireUserId(req), blockedId: parsed.data } });
+  const blockerId = requireUserId(req);
+  if (!(await canAccessDemoEntity('USER', parsed.data, blockerId, isDemoAdministrator(req)))) {
+    return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'User not found.' } });
+  }
+  await prisma.userBlock.deleteMany({ where: { blockerId, blockedId: parsed.data } });
   res.json({ ok: true, data: { blocked: false } });
 });
 
@@ -93,27 +137,38 @@ router.get('/targets', async (req, res) => {
   if (!parsed.success) return res.status(400).json({ ok: false });
   const { kind, q } = parsed.data;
   const userId = requireUserId(req);
+  const admin = isDemoAdministrator(req);
+  const [hiddenUsers, hiddenStories, hiddenTrips, hiddenGuides, canSeeStories, canSeeTrips, canSeeGuides, reviewVisibility] = await Promise.all([
+    hiddenDemoEntityIds('USER', userId, admin), hiddenDemoEntityIds('STORY', userId, admin),
+    hiddenDemoEntityIds('TRIP', userId, admin), hiddenDemoEntityIds('GUIDE', userId, admin),
+    canAccessDemoComponent('stories.publicFeed', userId, admin),
+    canAccessDemoComponent('trip.publicListings', userId, admin),
+    canAccessDemoComponent('guide.publicListings', userId, admin),
+    demoReviewVisibilityWhere(userId, admin),
+  ]);
   const contains = { contains: q, mode: 'insensitive' as const };
   let rows: { id: string; label: string; authorId: string | null }[] = [];
   if (kind === 'USER') {
-    const users = await prisma.user.findMany({ where: { id: { not: userId }, profile: { is: { OR: [{ firstName: contains }, { lastName: contains }] } } }, select: { id: true, profile: { select: { firstName: true, lastName: true } } }, take: 30 });
+    const users = await prisma.user.findMany({ where: { id: { notIn: [...new Set([userId, ...hiddenUsers])] }, profile: { is: { OR: [{ firstName: contains }, { lastName: contains }] } } }, select: { id: true, profile: { select: { firstName: true, lastName: true } } }, take: 30 });
     rows = users.map(u => ({ id: u.id, authorId: u.id, label: `${u.profile?.firstName ?? ''} ${u.profile?.lastName ?? ''}`.trim() || 'Member' }));
   } else if (kind === 'STORY') {
-    rows = (await prisma.travelStory.findMany({ where: { title: contains }, select: { id: true, title: true, userId: true }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.title, authorId: r.userId }));
+    rows = canSeeStories ? (await prisma.travelStory.findMany({ where: { title: contains, id: { notIn: hiddenStories }, userId: { notIn: hiddenUsers } }, select: { id: true, title: true, userId: true }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.title, authorId: r.userId })) : [];
   } else if (kind === 'TRIP') {
-    rows = (await prisma.trip.findMany({ where: { name: contains, OR: [{ privacy: 'PUBLIC' }, { creatorId: userId }, { members: { some: { userId } } }] }, select: { id: true, name: true, creatorId: true }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.name, authorId: r.creatorId }));
+    rows = canSeeTrips ? (await prisma.trip.findMany({ where: { name: contains, id: { notIn: hiddenTrips }, creatorId: { notIn: hiddenUsers }, OR: [{ privacy: 'PUBLIC' }, { creatorId: userId }, { members: { some: { userId } } }] }, select: { id: true, name: true, creatorId: true }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.name, authorId: r.creatorId })) : [];
   } else if (kind === 'MESSAGE') {
-    rows = (await prisma.message.findMany({ where: { isSystem: false, content: contains, chatRoom: { members: { some: { userId } } } }, select: { id: true, content: true, senderId: true }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.content?.slice(0, 180) || 'Chat attachment', authorId: r.senderId }));
+    const messages = await prisma.message.findMany({ where: { isSystem: false, content: contains, senderId: { notIn: hiddenUsers }, chatRoom: { members: { some: { userId } } } }, select: { id: true, content: true, senderId: true, chatRoomId: true }, take: 30, orderBy: { createdAt: 'desc' } });
+    rows = (await Promise.all(messages.map(async (r) => await canAccessDemoChatRoom(r.chatRoomId, userId, admin)
+      ? { id: r.id, label: r.content?.slice(0, 180) || 'Chat attachment', authorId: r.senderId } : null))).filter((row): row is { id: string; label: string; authorId: string } => row !== null);
   } else if (kind === 'GUIDE') {
-    rows = (await prisma.guideProfile.findMany({ where: { OR: [{ reviewOnly: false }, { userId }], user: { profile: { is: { OR: [{ firstName: contains }, { lastName: contains }] } } } }, include: { user: { select: { profile: { select: { firstName: true, lastName: true } } } } }, take: 30 })).map(r => ({ id: r.id, label: `${r.user.profile?.firstName ?? ''} ${r.user.profile?.lastName ?? ''}`.trim() || 'Guide', authorId: r.userId }));
+    rows = canSeeGuides ? (await prisma.guideProfile.findMany({ where: { id: { notIn: hiddenGuides }, userId: { notIn: hiddenUsers }, OR: [{ reviewOnly: false }, { userId }], user: { profile: { is: { OR: [{ firstName: contains }, { lastName: contains }] } } } }, include: { user: { select: { profile: { select: { firstName: true, lastName: true } } } } }, take: 30 })).map(r => ({ id: r.id, label: `${r.user.profile?.firstName ?? ''} ${r.user.profile?.lastName ?? ''}`.trim() || 'Guide', authorId: r.userId })) : [];
   } else if (kind === 'REEL') {
-    rows = (await prisma.guideReel.findMany({ where: { caption: contains }, include: { guide: { select: { userId: true } } }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.caption ?? 'Guide video', authorId: r.guide.userId }));
+    rows = canSeeGuides ? (await prisma.guideReel.findMany({ where: { caption: contains, guideProfileId: { notIn: hiddenGuides }, guide: { userId: { notIn: hiddenUsers } } }, include: { guide: { select: { userId: true } } }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.caption ?? 'Guide video', authorId: r.guide.userId })) : [];
   } else if (kind === 'REVIEW') {
-    rows = (await prisma.review.findMany({ where: { comment: contains }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.comment.slice(0, 180), authorId: r.reviewerId }));
+    rows = canSeeGuides ? (await prisma.review.findMany({ where: { AND: [reviewVisibility, { comment: contains }] }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.comment.slice(0, 180), authorId: r.reviewerId })) : [];
   } else if (kind === 'POST') {
-    rows = (await prisma.groupPost.findMany({ where: { content: contains, group: { members: { some: { userId } } } }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.content.slice(0, 180), authorId: r.authorId }));
+    rows = (await prisma.groupPost.findMany({ where: { content: contains, authorId: { notIn: hiddenUsers }, group: { members: { some: { userId } } } }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.content.slice(0, 180), authorId: r.authorId }));
   } else {
-    rows = (await prisma.groupComment.findMany({ where: { content: contains, post: { group: { members: { some: { userId } } } } }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.content.slice(0, 180), authorId: r.authorId }));
+    rows = (await prisma.groupComment.findMany({ where: { content: contains, authorId: { notIn: hiddenUsers }, post: { group: { members: { some: { userId } } } } }, take: 30, orderBy: { createdAt: 'desc' } })).map(r => ({ id: r.id, label: r.content.slice(0, 180), authorId: r.authorId }));
   }
   res.json({ ok: true, data: rows });
 });
@@ -125,7 +180,7 @@ router.post('/reports', reportLimiter, async (req, res) => {
   const reporterId = requireUserId(req);
   const { kind, targetId, reason, details } = parsed.data;
   const target = await resolveSafetyTarget(kind, targetId, reporterId);
-  if (!target) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Content is unavailable to this account.' } });
+  if (!target || !(await demoAllowsSafetyTarget(kind, targetId, reporterId, isDemoAdministrator(req)))) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Content is unavailable to this account.' } });
   const duplicate = await prisma.safetyReport.findFirst({ where: { reporterId, kind, targetId, status: 'OPEN' } });
   if (duplicate) return res.json({ ok: true, data: { id: duplicate.id, status: duplicate.status } });
   const report = await prisma.safetyReport.create({ data: { reporterId, kind, targetId, reason, details, subjectUserId: target.authorId, evidence: target.evidence } });

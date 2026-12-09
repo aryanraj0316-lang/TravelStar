@@ -59,6 +59,19 @@ afterAll(async () => {
 });
 
 describe('Trip enquiries', () => {
+  it('keeps private and invite-only enquiry threads unavailable to non-members', async () => {
+    const organizer = await registerAndLogin('private-organizer');
+    const tourist = await registerAndLogin('private-tourist');
+    const tripId = await createTrip(organizer.token, `Private enquiry ${runId}`);
+    for (const privacy of ['PRIVATE', 'INVITE_ONLY'] as const) {
+      await prisma.trip.update({ where: { id: tripId }, data: { privacy } });
+      const result = await request(app).post('/api/v1/chats/inquiry')
+        .set('Authorization', `Bearer ${tourist.token}`).send({ tripId });
+      expect(result.status).toBe(404);
+    }
+    expect(await prisma.chatRoom.count({ where: { inquiryTripId: tripId } })).toBe(0);
+  }, 90000);
+
   it('opens one thread however many times the traveller asks', async () => {
     const organizer = await registerAndLogin('organizer');
     const tourist = await registerAndLogin('tourist');

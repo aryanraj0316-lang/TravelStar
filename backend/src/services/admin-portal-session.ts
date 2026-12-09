@@ -21,6 +21,12 @@ export function issuePortalAdminToken() {
   return jwt.sign({}, sessionKey(), { algorithm: 'HS256', audience, subject: portalOwnerId, expiresIn: '30m' });
 }
 
+// An opaque credential version, never the signing key or a portal bearer
+// token. Media tickets become invalid when portal credentials rotate.
+export function portalMediaVersion() {
+  return createHmac('sha256', sessionKey()).update('media-session-version').digest('hex');
+}
+
 export function verifyPortalAdminToken(token: string) {
   if (!portalAdminConfigured()) return false;
   try {

@@ -38,6 +38,7 @@ import consentRoutes from './api/routes/consent';
 import bookingRoutes from './api/routes/bookings';
 import mediaRoutes from './api/routes/media';
 import { errorHandler } from './middleware/error';
+import { canReadMedia, guardRestrictedMediaWrites, protectMediaResponses } from './services/media-access';
 
 const app = express();
 app.get('/privacy', (_req, res) => res.type('html').send(privacyPage));
@@ -135,7 +136,16 @@ try {
     err,
   );
 }
-app.use('/uploads', express.static(uploadDir));
+// Legacy raw URLs cannot carry a selected user's credentials. Serve them
+// only when the referenced content is still visible anonymously.
+app.get('/uploads/:filename', async (req, res) => {
+  const filename = req.params.filename;
+  if (!/^story-[a-zA-Z0-9.-]+$/.test(filename)) return res.sendStatus(404);
+  const base = (env.MEDIA_PUBLIC_BASE_URL ?? `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+  if (!(await canReadMedia(`${base}/uploads/${filename}`, null))) return res.sendStatus(404);
+  res.set('Cache-Control', 'private, no-store');
+  return res.sendFile(filename, { root: uploadDir });
+});
 
 // ── Rate limits ─────────────────────────────────────────────────────────────
 
@@ -187,8 +197,17 @@ app.use('/api/v1/auth/reset-password', passwordResetLimiter);
 
 // Authenticate everything under /api/v1 by default. The public allowlist lives
 // in the middleware itself, so no route can silently opt out of auth.
+// API responses can contain per-user Demo Mode visibility decisions. Do not
+// let browsers, service workers, or shared proxies reuse them across users
+// or after an access grant has been revoked.
+app.use('/api/v1', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  next();
+});
 app.use('/api/v1', authenticateJWT);
+app.use('/api/v1', protectMediaResponses);
 app.use('/api/v1', contentSafety);
+app.use('/api/v1', guardRestrictedMediaWrites);
 app.use('/api/v1/moderation', moderationRoutes);
 
 app.use('/api/v1', writeLimiter);

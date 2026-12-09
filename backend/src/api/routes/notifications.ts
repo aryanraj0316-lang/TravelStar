@@ -8,6 +8,7 @@ import { unreadCountFor, unreadSummaryFor } from '../../lib/push';
 import { HIDDEN_FROM_LIST, broadcastIsUnread } from '../../lib/notification-visibility';
 import { pruneReadChatNotifications, pruneReadEnquiryNotifications } from '../../services/enquiry-notification-hygiene';
 import { formatTravellerDetails, parseStoredTravellerDetails } from '../../lib/traveller-details';
+import { demoNotificationVisibilityWhere, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
 
@@ -74,19 +75,21 @@ router.get('/', async (req, res) => {
     // and it is why the previous unbounded `findMany` could not simply have
     // a `take` bolted on — the two streams advance independently
     // (docs/REMEDIATION.md §5.9).
+    const demoVisibility = await demoNotificationVisibilityWhere(tokenUserId, isDemoAdministrator(req));
     const [personal, broadcasts, reads, me] = await queryWithRetry(() =>
       Promise.all([
         prisma.notification.findMany({
           where: {
             userId: tokenUserId,
             NOT: HIDDEN_FROM_LIST,
+            AND: [demoVisibility],
             ...pageFilter,
           },
           orderBy: { createdAt: 'desc' },
           take: takeWithLookahead(limit),
         }),
         prisma.notification.findMany({
-          where: { userId: null, NOT: HIDDEN_FROM_LIST, ...pageFilter },
+          where: { userId: null, NOT: HIDDEN_FROM_LIST, AND: [demoVisibility], ...pageFilter },
           orderBy: { createdAt: 'desc' },
           take: takeWithLookahead(limit),
         }),
@@ -316,15 +319,16 @@ router.get('/unread-count', async (req, res) => {
 router.post('/read-all', async (req, res) => {
   try {
     const tokenUserId = requireUserId(req);
+    const demoVisibility = await demoNotificationVisibilityWhere(tokenUserId, isDemoAdministrator(req));
 
     const broadcasts = await prisma.notification.findMany({
-      where: { userId: null },
+      where: { userId: null, AND: [demoVisibility] },
       select: { id: true },
     });
 
     await prisma.$transaction([
       prisma.notification.updateMany({
-        where: { unread: true, userId: tokenUserId },
+        where: { unread: true, userId: tokenUserId, AND: [demoVisibility] },
         data: { unread: false },
       }),
       prisma.notificationRead.createMany({
@@ -350,7 +354,8 @@ router.post('/:id/read', async (req, res) => {
   const { id } = parsedParams.data;
   const userId = requireUserId(req);
   try {
-    const notification = await prisma.notification.findUnique({ where: { id } });
+    const demoVisibility = await demoNotificationVisibilityWhere(userId, isDemoAdministrator(req));
+    const notification = await prisma.notification.findFirst({ where: { id, AND: [demoVisibility] } });
     if (!notification) {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Notification not found.' } });
     }
@@ -404,7 +409,8 @@ router.delete('/:id', async (req, res) => {
   const { id } = parsedParams.data;
   const userId = requireUserId(req);
   try {
-    const notification = await prisma.notification.findUnique({ where: { id } });
+    const demoVisibility = await demoNotificationVisibilityWhere(userId, isDemoAdministrator(req));
+    const notification = await prisma.notification.findFirst({ where: { id, AND: [demoVisibility] } });
     if (!notification) {
       return res.status(200).json({ ok: true, data: { message: 'Notification already deleted' } });
     }

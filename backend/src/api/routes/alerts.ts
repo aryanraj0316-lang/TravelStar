@@ -7,6 +7,7 @@ import { requireRole } from '../../middleware/auth';
 import { buildPage, cursorFilter, cursorPageQuerySchema, takeWithLookahead } from '../../lib/pagination';
 
 import { sendPushToUsers } from '../../lib/push';
+import { canAccessDemoComponent, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
 
@@ -23,6 +24,10 @@ router.get('/', async (req, res) => {
   const { limit, cursor } = parsed.data;
 
   try {
+    const userId = req.user?.id ?? null;
+    if (!(await canAccessDemoComponent('alerts.publicFeed', userId, isDemoAdministrator(req)))) {
+      return res.status(200).json({ ok: true, data: [], meta: { cursor: null } });
+    }
     const rows = await prisma.alert.findMany({
       where: { active: true, ...cursorFilter(cursor) },
       orderBy: { createdAt: 'desc' },
@@ -66,6 +71,7 @@ router.post('/', requireRole(['ADMIN']), async (req, res) => {
         title: alert.title,
         content: alert.desc,
         time: 'Just now',
+        demoComponentId: 'alerts.publicFeed',
       },
     });
 
@@ -73,7 +79,7 @@ router.post('/', requireRole(['ADMIN']), async (req, res) => {
     const { sent: pushed } = await sendPushToUsers(
       recipients.map((u) => u.id),
       'HAZARD',
-      { title: alert.title, body: alert.desc, data: { screen: 'alerts', alertId: alert.id } }
+      { title: alert.title, body: alert.desc, data: { screen: 'alerts', alertId: alert.id, componentId: 'alerts.publicFeed' } }
     );
 
     res.status(201).json({ ok: true, data: { ...alert, pushed } });

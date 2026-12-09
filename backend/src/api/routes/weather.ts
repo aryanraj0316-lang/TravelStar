@@ -5,6 +5,7 @@ import { cached } from '../../lib/cache';
 import { logger } from '../../lib/logger';
 import { env } from '../../config/env';
 import { coordsForCity } from '../../lib/india-city-coords';
+import { canAccessDemoComponent, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
 
@@ -268,7 +269,16 @@ router.get('/live', async (req, res) => {
 // numbers — the client's empty state covers the all-fail case.
 router.get('/trending', async (req, res) => {
   try {
-    const destinations = await prisma.destination.findMany({ orderBy: { rank: 'asc' } });
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoComponent('home.trendingDestinations', userId, admin))) {
+      return res.status(200).json({ ok: true, data: [] });
+    }
+    const hiddenDestinations = await hiddenDemoEntityIds('DESTINATION', userId, admin);
+    const destinations = await prisma.destination.findMany({
+      where: { id: { notIn: hiddenDestinations } },
+      orderBy: { rank: 'asc' },
+    });
 
     const withCoords = destinations
       .map((d) => ({ destination: d, coords: coordsForCity(d.name) }))
@@ -295,7 +305,9 @@ router.get('/trending', async (req, res) => {
       }),
     );
 
-    res.setHeader('Cache-Control', 'public, max-age=300');
+    // This response is filtered by the requesting user's Demo Mode access.
+    // A shared cache could otherwise serve one user's destination set to another.
+    res.setHeader('Cache-Control', 'private, no-store');
     res.status(200).json({ ok: true, data: results.filter((r) => r !== null) });
   } catch (err) {
     logger.error('[Weather] Trending weather error:', err);

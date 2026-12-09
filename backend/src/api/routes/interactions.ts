@@ -12,8 +12,40 @@ import { cancelBooking, rejectBooking } from '../../services/trip-cancellation';
 import { calculateMidwayPrice } from '../../services/midway-pricing';
 import { formatTravellerDetails, parseStoredTravellerDetails, travellerDetailsSchema } from '../../lib/traveller-details';
 import { saveTravellerDetailsToProfile } from '../../services/traveller-profile';
+import { canAccessDemoComponent, canAccessDemoEntity, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
+import { emitDemoAwareNotification } from '../../services/demo-visibility';
 
 const router = Router();
+
+router.param('tripId', (req, res, next, tripId) => {
+  void (async () => {
+    const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { id: true, creatorId: true } });
+    if (!trip) return next();
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoEntity('TRIP', tripId, userId, admin)) ||
+        !(await canAccessDemoEntity('USER', trip.creatorId, userId, admin))) {
+      return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
+    }
+    return next();
+  })().catch(next);
+});
+
+router.param('id', (req, res, next, id) => {
+  void (async () => {
+    const request = await prisma.joinRequest.findUnique({ where: { id }, select: { id: true, tripId: true, userId: true, trip: { select: { creatorId: true } } } });
+    if (!request) return next();
+    const userId = req.user?.id ?? null;
+    const admin = isDemoAdministrator(req);
+    if (!(await canAccessDemoEntity('TRIP_BOOKING', id, userId, admin)) ||
+        !(await canAccessDemoEntity('TRIP', request.tripId, userId, admin)) ||
+        !(await canAccessDemoEntity('USER', request.trip.creatorId, userId, admin)) ||
+        !(await canAccessDemoEntity('USER', request.userId, userId, admin))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Booking not found.' } });
+    }
+    return next();
+  })().catch(next);
+});
 
 function validationError(res: Response, issues: z.ZodIssue[]) {
   return res.status(400).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'Please check the submitted data.', details: issues.map((i) => ({ path: i.path.join('.'), message: i.message })) } });
@@ -34,6 +66,10 @@ router.post('/like', async (req, res) => {
   const uid = requireUserId(req);
 
   try {
+    if (!(await canAccessDemoComponent('trip.publicListings', uid, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('TRIP', tripId, uid, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Trip not found.' } });
+    }
     const result = await prisma.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Trip" WHERE "id" = ${tripId} FOR UPDATE`;
       if (!rows.length) return null;
@@ -58,8 +94,12 @@ router.get('/likes', async (req, res) => {
   const userId = requireUserId(req);
 
   try {
+    if (!(await canAccessDemoComponent('trip.publicListings', userId, isDemoAdministrator(req)))) {
+      return res.status(200).json({ ok: true, data: [] });
+    }
+    const hiddenTrips = await hiddenDemoEntityIds('TRIP', userId, isDemoAdministrator(req));
     const likes = await prisma.tripLike.findMany({
-      where: { userId },
+      where: { userId, tripId: { notIn: hiddenTrips } },
       select: { tripId: true },
       orderBy: { createdAt: 'desc' },
     });
@@ -84,9 +124,8 @@ const joinRequestSchema = z.object({
   // No adjustedPrice field: a client-computed price is never trusted
   // (docs/REMEDIATION.md §8.6) — see calculateMidwayPrice below.
 
-  // Family Connect Midway / day-range join. familyMemberCount is bounded at
-  // 8 (a generous real-world family size cap, not a hard business rule) so
-  // one request can't silently ask for the whole trip's seats.
+  // Companion count is shared by full-route and midway group bookings. It is
+  // bounded at 8 so one request cannot silently ask for the whole trip's seats.
   familyMemberCount: z.number().int().min(0).max(8).default(0),
   fromStopId: z.string().uuid().optional(),
   toStopId: z.string().uuid().optional(),
@@ -124,8 +163,15 @@ router.post('/join-request', async (req, res) => {
   }
 
   try {
+    if (!(await canAccessDemoComponent('trip.publicListings', userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
+    }
     const trip = await prisma.trip.findUnique({ where: { id: tripId } });
     if (!trip || trip.status === 'CANCELLED') {
+      return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
+    }
+    if (!(await canAccessDemoEntity('TRIP', tripId, userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('USER', trip.creatorId, userId, isDemoAdministrator(req)))) {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
     }
     if (trip.privacy !== 'PUBLIC' && trip.creatorId !== userId) {
@@ -141,6 +187,9 @@ router.post('/join-request', async (req, res) => {
         tripId_userId: { tripId, userId },
       },
     });
+    if (existing && !(await canAccessDemoEntity('TRIP_BOOKING', existing.id, userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Booking not found.' } });
+    }
 
     // A rejected or cancelled booking is not a live duplicate — the user may
     // book again. Any other existing status is a real in-flight or settled
@@ -292,7 +341,7 @@ router.post('/join-request', async (req, res) => {
         },
       });
 
-      io?.to(trip.creatorId).emit('notificationReceived', {
+      await emitDemoAwareNotification(io, trip.creatorId, {
         id: createdNotif.id,
         userId: trip.creatorId,
         type: 'TRIP',
@@ -372,9 +421,14 @@ router.get('/join-requests', async (req, res) => {
 
   try {
     const userId = requireUserId(req);
+    const [hiddenBookings, hiddenTrips, hiddenUsers] = await Promise.all([
+      hiddenDemoEntityIds('TRIP_BOOKING', userId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('TRIP', userId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('USER', userId, isDemoAdministrator(req)),
+    ]);
 
     const requests = await prisma.joinRequest.findMany({
-      where: { userId },
+      where: { userId, id: { notIn: hiddenBookings }, tripId: { notIn: hiddenTrips }, trip: { creatorId: { notIn: hiddenUsers } } },
       select: {
         id: true,
         tripId: true,
@@ -416,6 +470,14 @@ router.delete('/join-request/:tripId', async (req, res) => {
 
   try {
     const userId = requireUserId(req);
+
+    const existing = await prisma.joinRequest.findUnique({
+      where: { tripId_userId: { tripId, userId } },
+      select: { id: true },
+    });
+    if (existing && !(await canAccessDemoEntity('TRIP_BOOKING', existing.id, userId, isDemoAdministrator(req)))) {
+      return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Booking not found.' } });
+    }
 
     // Every cancellation goes through the tiered refund policy
     // (services/trip-cancellation.ts): unpaid requests are just withdrawn;
@@ -483,6 +545,11 @@ router.get('/incoming-requests', async (req, res) => {
 
   try {
     const organizerId = requireUserId(req);
+    const [hiddenBookings, hiddenTrips, hiddenUsers] = await Promise.all([
+      hiddenDemoEntityIds('TRIP_BOOKING', organizerId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('TRIP', organizerId, isDemoAdministrator(req)),
+      hiddenDemoEntityIds('USER', organizerId, isDemoAdministrator(req)),
+    ]);
 
     // Read-only. This used to delete every notification of the caller's
     // that carried a joinRequestId as a side effect — and the app calls
@@ -498,8 +565,11 @@ router.get('/incoming-requests', async (req, res) => {
     const requests = await prisma.joinRequest.findMany({
       take: parsedQuery.data.limit,
       where: {
+        id: { notIn: hiddenBookings },
+        userId: { notIn: hiddenUsers },
         trip: {
           creatorId: organizerId,
+          id: { notIn: hiddenTrips },
         },
       },
       include: {
@@ -652,7 +722,7 @@ const handleStatusChange = async (req: Request, res: Response) => {
           joinRequestId: request.id,
         },
       });
-      io?.to(request.userId).emit('notificationReceived', {
+      await emitDemoAwareNotification(io, request.userId, {
         id: saved.id,
         userId: request.userId,
         type: 'TRIP',
@@ -696,7 +766,7 @@ const handleStatusChange = async (req: Request, res: Response) => {
 
       const io = req.app.get('socketio');
       if (io) {
-        io.to(request.userId).emit('notificationReceived', {
+        await emitDemoAwareNotification(io, request.userId, {
           id: `notif-${Date.now()}`,
           userId: request.userId,
           type: 'TRIP',
@@ -762,7 +832,7 @@ const handleStatusChange = async (req: Request, res: Response) => {
       const created = await prisma.notification.create({
         data: { userId: request.userId, type: 'TRIP', category: 'JOIN_ACCEPTED', title, content, time: 'Just now', unread: true, tripId: request.tripId },
       });
-      io?.to(request.userId).emit('notificationReceived', {
+      await emitDemoAwareNotification(io, request.userId, {
         id: created.id,
         userId: request.userId,
         type: 'TRIP',

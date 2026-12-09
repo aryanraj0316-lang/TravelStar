@@ -2,6 +2,7 @@ import { SEEN_APPROVALS_KEY, needsOrganizerAction, countUnseenOrganizerRequests 
 import { readStoryMedia } from '@/lib/story-upload';
 import { uploadFileToUrl } from '@/lib/upload';
 import { queryClient } from '@/lib/query-client';
+import { clearAccountQueryCache } from '@/lib/query-persister';
 import { safeStorage } from '@/services/storage';
 import type { Money } from '@/lib/money';
 import { logger } from '@/lib/logger';
@@ -464,6 +465,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // — the old version kept id/avatar/bio/walletBalance/emergencyContact on
   // disk after "logging out".
   const logout = useCallback(() => {
+    clearAccountQueryCache();
     setIsLoggedIn(false);
     // Drop this device's push token first — otherwise a signed-out phone
     // keeps receiving the previous account's notifications (§8.18).
@@ -481,7 +483,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .logout()
       .catch((e) => logger.warn('[Auth] Server-side logout failed (clearing local session anyway):', e));
 
-    Promise.all([clearTokens(), safeStorage.removeItem('isLoggedIn'), safeStorage.removeItem('savedProfile')]).catch(
+    Promise.all([clearTokens(), safeStorage.removeItem('isLoggedIn'), safeStorage.removeItem('savedProfile'), safeStorage.removeItem('savedStories')]).catch(
       (e) => logger.warn('[Auth] Failed to fully clear local session:', e),
     );
   }, []);
@@ -736,6 +738,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .catch((e) => logger.warn('[Notifications] Unread check failed:', e));
   }, [isLoggedIn]);
 
+  useEffect(() => eventBus.on('demoVisibilityChanged', () => {
+    // Discard local and query-backed copies before refetching. A user whose
+    // allowlist was revoked must not keep seeing stale content on this device.
+    clearAccountQueryCache();
+    setTrips([]);
+    setStoriesList([]);
+    setSosAlerts([]);
+    setRequestedTrips(new Set());
+    setJoinRequestStatuses(new Map());
+    setPendingRequestsCount(0);
+    refreshTrips();
+    reloadJoinRequests();
+    reloadIncomingRequestsCount();
+    refreshSosAlerts();
+    void apiService.getStories().then((stories) => setStoriesList(stories ?? []))
+      .catch((error) => logger.warn('[DemoVisibility] Story refresh failed:', error));
+    void safeStorage.removeItem('savedStories').catch((error) => logger.warn('[DemoVisibility] Could not clear saved stories:', error));
+  }), [refreshTrips, reloadJoinRequests, reloadIncomingRequestsCount, refreshSosAlerts]);
+
   useEffect(() => eventBus.on('profileChanged', ({ userId }) => {
     if (!isLoggedIn) return;
     // Queries include identities across trips, guides, reviews, bookings,
@@ -828,16 +849,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setHasOnboarded(true);
         }
       }),
-      safeStorage.getItem('savedStories').then((val) => {
-        if (val) {
-          try {
-            const parsed = JSON.parse(val);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              setStoriesList(parsed);
-            }
-          } catch {}
-        }
-      }),
+      // Story results can become restricted while this app is closed. Never
+      // hydrate their content from device storage.
+      safeStorage.removeItem('savedStories'),
       safeStorage.getItem('savedProfile').then((val) => {
         if (val) {
           setProfile(profileForLocalCache(JSON.parse(val) as UserProfile));
@@ -1462,7 +1476,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       setStoriesList((prev) => {
         const updated = [localStory, ...prev];
-        void safeStorage.setItem('savedStories', JSON.stringify(updated));
         return updated;
       });
 
@@ -1553,7 +1566,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               mediaType: created.mediaType ?? s.mediaType,
               createdAt: created.createdAt,
             } : s));
-            void safeStorage.setItem('savedStories', JSON.stringify(updated));
             return updated;
           });
         }
@@ -1567,7 +1579,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         logger.warn('[Stories] Create story failed, rolling back the local story:', e);
         setStoriesList((prev) => {
           const updated = prev.filter((s) => s.id !== localStoryId);
-          void safeStorage.setItem('savedStories', JSON.stringify(updated));
           return updated;
         });
         toast(errorToastMessage(e, "Couldn't share your story. Please try again."), 'error');
@@ -1587,7 +1598,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         removedIndex = prev.findIndex((s) => s.id === storyId);
         removedStory = prev[removedIndex];
         const updated = prev.filter((s) => s.id !== storyId);
-        void safeStorage.setItem('savedStories', JSON.stringify(updated));
         return updated;
       });
 
@@ -1616,7 +1626,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setStoriesList((prev) => {
             const restored = [...prev];
             restored.splice(Math.min(removedIndex, restored.length), 0, restoredStory);
-            void safeStorage.setItem('savedStories', JSON.stringify(restored));
             return restored;
           });
         }

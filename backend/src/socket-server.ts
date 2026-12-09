@@ -1,5 +1,5 @@
 import { assertCanPost, assertRoomContact, blockedBetween } from './services/content-safety';
-import { canSendAttachment } from './services/chat-attachments';
+import { attachmentId } from './services/chat-attachments';
 import { withLocationLock } from './services/location-privacy';
 import { recordDelivery } from './services/message-status';
 import type { Server as HttpServer } from 'http';
@@ -14,6 +14,7 @@ import { socketAuthMiddleware, getSocketUserId } from './lib/socket-auth';
 import { resolveSosAudience, sosAllClearAudience } from './services/sos-audience';
 import { notifyTripEnquiry } from './services/trip-enquiry-notifications';
 import { assessSosLocation } from './services/sos-reported-location';
+import { canAccessDemoChatRoom, canAccessDemoEntity, canReceiveDemoEvent, emitDemoAwareChatRoomEvent, emitDemoAwareUserEvent } from './services/demo-visibility';
 
 /**
  * Live socket count per connected user, which is what "online" actually
@@ -24,11 +25,26 @@ import { assessSosLocation } from './services/sos-reported-location';
 const onlineSocketCounts = new Map<string, number>();
 import { setUserLocation } from './lib/presence-store';
 
+async function emitDemoAwarePresence(io: Server, subjectUserId: string, online: boolean) {
+  for (const recipientId of onlineSocketCounts.keys()) {
+    if (recipientId === subjectUserId) continue;
+    try {
+      if (await canReceiveDemoEvent(recipientId, { subjectUserId, componentId: 'map.livePeople' })) {
+        io.to(recipientId).emit('presenceChanged', { userId: subjectUserId, online });
+      }
+    } catch (error) {
+      logger.warn('[Socket] Presence visibility check failed; omitting the update.', error);
+    }
+  }
+}
+
 async function resolveChatRoomMembership(roomId: string, userId: string): Promise<{ chatRoomId: string } | null> {
+  const account = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
+  const administrator = account?.role === 'ADMIN';
   const membership = await prisma.chatRoomMember.findUnique({
     where: { chatRoomId_userId: { chatRoomId: roomId, userId } },
   });
-  if (membership) return { chatRoomId: roomId };
+  if (membership && await canAccessDemoChatRoom(roomId, userId, administrator)) return { chatRoomId: roomId };
 
   const stripped = roomId.startsWith('room-') ? roomId.replace('room-', '') : roomId;
   const room = await prisma.chatRoom.findFirst({
@@ -37,6 +53,7 @@ async function resolveChatRoomMembership(roomId: string, userId: string): Promis
   });
   if (
     room?.trip &&
+    await canAccessDemoChatRoom(room.id, userId, administrator) &&
     (room.trip.creatorId === userId || room.trip.members.some((m) => m.userId === userId))
   ) {
     await prisma.chatRoomMember.upsert({
@@ -99,13 +116,9 @@ export function createSocketServer(httpServer: HttpServer): Server {
     return window.count <= max;
   }
 
-  async function emitToUsers(userIds: string[], event: string, payload: unknown) {
-    userIds.forEach((userId) => io.to(userId).emit(event, payload));
-  }
-
   io.use(socketAuthMiddleware);
 
-  io.on('connection', async (socket) => {
+  io.on('connection', (socket) => {
     const userId = getSocketUserId(socket);
     if (!userId) {
       socket.disconnect(true);
@@ -121,10 +134,17 @@ export function createSocketServer(httpServer: HttpServer): Server {
     const previousSockets = onlineSocketCounts.get(userId) ?? 0;
     onlineSocketCounts.set(userId, previousSockets + 1);
     if (previousSockets === 0) {
-      io.emit('presenceChanged', { userId, online: true });
+      void emitDemoAwarePresence(io, userId, true);
     }
     // The newcomer needs the current picture, not just future changes.
-    socket.emit('presenceSnapshot', { userIds: [...onlineSocketCounts.keys()] });
+    // Register event handlers synchronously. A client may send joinRoom as
+    // soon as the handshake completes, before these database reads finish.
+    void Promise.all([...onlineSocketCounts.keys()].map(async (subjectUserId) => {
+      try { return await canReceiveDemoEvent(userId, { subjectUserId, componentId: 'map.livePeople' }) ? subjectUserId : null; }
+      catch { return null; }
+    })).then(visiblePresence => {
+      if (socket.connected) socket.emit('presenceSnapshot', { userIds: visiblePresence.filter((id): id is string => id !== null) });
+    }).catch(error => logger.warn('[Socket] Presence snapshot omitted after visibility check failed', error));
 
     socket.on('disconnect', () => {
       const remaining = (onlineSocketCounts.get(userId) ?? 1) - 1;
@@ -133,7 +153,7 @@ export function createSocketServer(httpServer: HttpServer): Server {
         return;
       }
       onlineSocketCounts.delete(userId);
-      io.emit('presenceChanged', { userId, online: false });
+      void emitDemoAwarePresence(io, userId, false);
     });
 
     // Auto-join all chat rooms the user is a member of so they receive
@@ -143,10 +163,13 @@ export function createSocketServer(httpServer: HttpServer): Server {
         where: { userId },
         select: { chatRoomId: true },
       })
-      .then((memberships) => {
-        memberships.forEach((m) => {
-          void socket.join(m.chatRoomId);
-        });
+      .then(async (memberships) => {
+        const role = (socket.data as { role?: string }).role;
+        for (const membership of memberships) {
+          if (await canAccessDemoChatRoom(membership.chatRoomId, userId, role === 'ADMIN')) {
+            void socket.join(membership.chatRoomId);
+          }
+        }
       })
       .catch((err) => {
         logger.warn('[Socket] Failed to auto-join user chat rooms on connect:', err);
@@ -231,29 +254,42 @@ export function createSocketServer(httpServer: HttpServer): Server {
         }
         await assertCanPost(userId);
         await assertRoomContact(effectiveChatRoomId, userId);
-        if ((mediaType === 'IMAGE' && !mediaUrl) || (mediaUrl && (mediaType !== 'IMAGE' || !await canSendAttachment(mediaUrl, userId, effectiveChatRoomId)))) {
+        const photoId = attachmentId(mediaUrl);
+        if ((mediaType === 'IMAGE' && !photoId) || (mediaUrl && mediaType !== 'IMAGE')) {
           socket.emit('sendMessageError', { message: 'Use a private photo uploaded to this room.' });
           return;
         }
 
+        const data = {
+          chatRoomId: effectiveChatRoomId,
+          senderId: userId,
+          content: content || '',
+          mediaType: mediaType ?? ('NONE' as const),
+          mediaUrl: mediaUrl || null,
+          latitude: isLocation ? (latitude ?? null) : null,
+          longitude: isLocation ? (longitude ?? null) : null,
+        };
+        const saveMessage = photoId ? prisma.$transaction(async (tx) => {
+          const attached = await tx.chatAttachment.updateMany({
+            where: { id: photoId, ownerId: userId, chatRoomId: effectiveChatRoomId },
+            data: { attachedAt: new Date() },
+          });
+          return attached.count ? tx.message.create({ data }) : null;
+        }) : prisma.message.create({ data });
+
         const [savedMsg, sender, chatRoom] = await Promise.all([
-          prisma.message.create({
-            data: {
-              chatRoomId: effectiveChatRoomId,
-              senderId: userId,
-              content: content || '',
-              mediaType: mediaType || 'NONE',
-              mediaUrl: mediaUrl || null,
-              latitude: isLocation ? (latitude ?? null) : null,
-              longitude: isLocation ? (longitude ?? null) : null,
-            },
-          }),
+          saveMessage,
           prisma.user.findUnique({ where: { id: userId }, include: { profile: true } }),
           prisma.chatRoom.findUnique({
             where: { id: effectiveChatRoomId },
             include: { trip: true, inquiryTrip: { select: { id: true, name: true, creatorId: true } } },
           }),
         ]);
+
+        if (!savedMsg) {
+          socket.emit('sendMessageError', { message: 'Use a private photo uploaded to this room.' });
+          return;
+        }
 
         const senderName = sender?.profile
           ? `${sender.profile.firstName} ${sender.profile.lastName}`.trim()
@@ -299,7 +335,9 @@ export function createSocketServer(httpServer: HttpServer): Server {
         }
         const recipients = await prisma.chatRoomMember.findMany({ where: { chatRoomId: effectiveChatRoomId }, select: { userId: true } });
         await Promise.all(recipients.map(async member => {
-          if (!await blockedBetween(userId, member.userId)) io.to(member.userId).emit('messageReceived', { roomId: effectiveChatRoomId, message: newMsg, inquiryTripId, inquiryOrganizerId });
+          if (!await blockedBetween(userId, member.userId) && await canAccessDemoChatRoom(effectiveChatRoomId, member.userId)) {
+            io.to(member.userId).emit('messageReceived', { roomId: effectiveChatRoomId, message: newMsg, inquiryTripId, inquiryOrganizerId });
+          }
         }));
 
         // A pre-join enquiry needs the organizer to actually come back to
@@ -355,11 +393,11 @@ export function createSocketServer(httpServer: HttpServer): Server {
 
         // One batched event for the whole set, so a device coming back
         // online does not emit hundreds of individual tick updates.
-        io.to(chatRoomId).emit('messageDelivered', {
+        await emitDemoAwareChatRoomEvent(io, chatRoomId, 'messageDelivered', {
           roomId: chatRoomId,
           messageIds: newlyDelivered,
           userId,
-        });
+        }, userId);
       } catch (e) {
         logger.error('[Socket] markDelivered failed:', e);
       }
@@ -398,7 +436,9 @@ export function createSocketServer(httpServer: HttpServer): Server {
         // `socket.to()`, not `io.to()` — excludes the sender's own socket,
         // so a client never has to filter out its own typing echo.
         const peers = await prisma.chatRoomMember.findMany({ where: { chatRoomId, userId: { not: userId } }, select: { userId: true } });
-        for (const peer of peers) if (!await blockedBetween(userId, peer.userId)) socket.to(peer.userId).emit('userTyping', { roomId: chatRoomId, userId, userName: senderName, userAvatar, isTyping });
+        for (const peer of peers) if (!await blockedBetween(userId, peer.userId) && await canAccessDemoChatRoom(chatRoomId, peer.userId)) {
+          socket.to(peer.userId).emit('userTyping', { roomId: chatRoomId, userId, userName: senderName, userAvatar, isTyping });
+        }
       } catch (e) {
         logger.error('[Socket] typing failed:', e);
       }
@@ -420,10 +460,16 @@ export function createSocketServer(httpServer: HttpServer): Server {
           const profile = await tx.profile.findUnique({ where: { userId } });
           const membership = await tx.tripMember.findUnique({ where: { tripId_userId: { tripId, userId } } });
           if (!profile?.locationSharing || !membership) return;
+          const admin = (socket.data as { role?: string }).role === 'ADMIN';
+          if (!(await canAccessDemoEntity('TRIP', tripId, userId, admin))) return;
           await setUserLocation(userId, { latitude, longitude });
           const members = await tx.tripMember.findMany({ where: { tripId }, select: { userId: true } });
           const recipientIds = members.map(m => m.userId).filter(id => id !== userId);
-          await emitToUsers(recipientIds, 'locationUpdated', { userId, tripId, latitude, longitude });
+          await emitDemoAwareUserEvent(io, recipientIds, 'locationUpdated', { userId, tripId, latitude, longitude }, {
+            tripIds: [tripId],
+            subjectUserId: userId,
+            componentId: 'map.livePeople',
+          });
         });
       } catch (e) {
         logger.error('[Socket] updateLocation failed:', e);
@@ -469,7 +515,10 @@ export function createSocketServer(httpServer: HttpServer): Server {
         };
 
         // The audience only — this used to be broadcast to every device too.
-        await emitToUsers(audience.userIds, 'sosReceived', alert);
+        await emitDemoAwareUserEvent(io, audience.userIds, 'sosReceived', alert, {
+          tripIds: audience.tripIds,
+          subjectUserId: userId,
+        });
       } catch (e) {
         logger.error('[Socket] triggerSOS failed:', e);
       }
@@ -517,11 +566,15 @@ export function createSocketServer(httpServer: HttpServer): Server {
           ? `${alert.user.profile.firstName} ${alert.user.profile.lastName || ''}`.trim()
           : (alert.user?.email?.split('@')[0] ?? 'User');
 
-        await emitToUsers([...new Set([...allClearTo, userId])], 'sosResolved', {
+        const audience = await resolveSosAudience(alert.userId, { lat: alert.latitude, lng: alert.longitude });
+        await emitDemoAwareUserEvent(io, [...new Set([...allClearTo, userId])], 'sosResolved', {
           id,
           userId: alert.userId,
           userName: victimName,
           resolverName: isOwner ? victimName : 'Admin',
+        }, {
+          tripIds: audience.tripIds,
+          subjectUserId: alert.userId,
         });
       } catch (e) {
         logger.error('[Socket] resolveSOS failed:', e);

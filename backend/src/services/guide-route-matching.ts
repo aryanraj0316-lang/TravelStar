@@ -1,4 +1,5 @@
 import prisma from './db';
+import type { Prisma } from '@prisma/client';
 import { coordsForCity, haversineKm } from '../lib/india-city-coords';
 import { boundingBox, type LatLng } from '../lib/trip-coordinates';
 
@@ -119,7 +120,10 @@ export interface GuideRouteMatch {
  * (latitude, longitude) index. The box only ever admits extra candidates —
  * the exact per-waypoint distance check below is what decides coverage.
  */
-export async function findGuidesForRoute(waypoints: RouteWaypoint[]): Promise<GuideRouteMatch[]> {
+export async function findGuidesForRoute(
+  waypoints: RouteWaypoint[],
+  visibility: { hiddenGuideIds?: string[]; hiddenUserIds?: string[]; reviewWhere?: Prisma.ReviewWhereInput } = {},
+): Promise<GuideRouteMatch[]> {
   if (waypoints.length === 0) return [];
 
   const maxRadius = await prisma.guideServiceZone.aggregate({ _max: { radiusKm: true } });
@@ -149,15 +153,28 @@ export async function findGuidesForRoute(waypoints: RouteWaypoint[]): Promise<Gu
       guide: {
         include: {
           user: { include: { profile: true } },
-          _count: { select: { reviews: true } },
         },
       },
     },
   });
 
+  const visibleGuideIds = [...new Set(zones
+    .filter((zone) => !visibility.hiddenGuideIds?.includes(zone.guideProfileId) && !visibility.hiddenUserIds?.includes(zone.guide.userId))
+    .map((zone) => zone.guideProfileId))];
+  const reviewStats = visibleGuideIds.length
+    ? await prisma.review.groupBy({
+        by: ['guideProfileId'],
+        where: { AND: [visibility.reviewWhere ?? {}, { guideProfileId: { in: visibleGuideIds } }] },
+        _avg: { rating: true },
+        _count: { _all: true },
+      })
+    : [];
+  const reviewStatsByGuide = new Map(reviewStats.map((stats) => [stats.guideProfileId, stats]));
+
   const byGuide = new Map<string, GuideRouteMatch>();
 
   for (const zone of zones) {
+    if (visibility.hiddenGuideIds?.includes(zone.guideProfileId) || visibility.hiddenUserIds?.includes(zone.guide.userId)) continue;
     const zoneCentre = { lat: zone.latitude, lng: zone.longitude };
 
     for (const waypoint of waypoints) {
@@ -172,8 +189,8 @@ export async function findGuidesForRoute(waypoints: RouteWaypoint[]): Promise<Gu
           name: profile ? `${profile.firstName} ${profile.lastName || ''}`.trim() : 'Guide',
           avatar: profile?.avatarUrl ?? null,
           verifiedStatus: zone.guide.verifiedStatus,
-          rating: zone.guide.rating,
-          reviewCount: zone.guide._count.reviews,
+          rating: reviewStatsByGuide.get(zone.guideProfileId)?._avg.rating ?? null,
+          reviewCount: reviewStatsByGuide.get(zone.guideProfileId)?._count._all ?? 0,
           languages: zone.guide.languagesSpoken,
           dailyRate: zone.guide.dailyRate.toString(),
           coveredStopIds: [],

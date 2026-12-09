@@ -20,6 +20,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
+import { clearAccountQueryCache } from '@/lib/query-persister';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, {
   Path,
@@ -127,6 +128,7 @@ export default function AuthScreen() {
   // bookings become reachable at all), so the whole cache is invalidated —
   // only queries a mounted screen is actually observing refetch.
   const refreshAfterAuth = () => {
+    clearAccountQueryCache();
     refreshTrips();
     void queryClient.invalidateQueries();
   };

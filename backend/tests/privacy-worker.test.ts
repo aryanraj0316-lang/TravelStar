@@ -2,6 +2,7 @@ import prisma from '../src/services/db';
 import { startPrivacyMaintenance, stopPrivacyMaintenance } from '../src/services/privacy-maintenance';
 
 jest.mock('../src/services/db', () => ({ __esModule: true, default: {
+  $executeRaw: jest.fn().mockResolvedValue(0),
   mediaErasureJob: { findMany: jest.fn().mockResolvedValue([]) },
   travelStory: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
   safetyReport: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },

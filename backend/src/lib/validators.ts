@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { canonicalMediaUrl } from '../services/media-access';
 
 /**
  * A URL for an image/video that other people will load.
@@ -38,4 +39,4 @@ export const remoteMediaUrl = z
     {
       message: 'Must be an http(s) URL. Device-local paths (file:, blob:, data:) are not stored.',
     },
-  );
+  ).transform(canonicalMediaUrl);
