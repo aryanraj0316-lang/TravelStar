@@ -1,3 +1,4 @@
+import { guideIdentityFixture } from './guide-identity-fixture';
 import request from 'supertest';
 import app from '../src/app';
 import prisma from '../src/services/db';
@@ -44,6 +45,7 @@ async function createGuideWithZones(
     .post('/api/v1/guides/profile')
     .set('Authorization', `Bearer ${account.token}`)
     .send({
+        identity: guideIdentityFixture(),
       licenseNumber: `LIC-${label}-${runId}`,
       experienceYears: 5,
       expertisePlaces: ['Somewhere'],
@@ -54,7 +56,7 @@ async function createGuideWithZones(
     });
   expect(profileRes.status).toBeLessThan(300);
   const guideProfileId = profileRes.body.data.id;
-  await prisma.guideProfile.update({ where: { id: guideProfileId }, data: { verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
+  await prisma.guideProfile.update({ where: { id: guideProfileId }, data: { identitySubmittedAt: new Date(), verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
   createdGuideProfileIds.push(guideProfileId);
 
   for (const zone of zones) {
@@ -161,6 +163,7 @@ describe('GET /api/v1/trips/:id/matching-guides', () => {
       .post('/api/v1/guides/profile')
       .set('Authorization', `Bearer ${attacker.token}`)
       .send({
+        identity: guideIdentityFixture(),
         licenseNumber: `LIC-attacker-${runId}`,
         experienceYears: 2,
         expertisePlaces: ['Elsewhere'],

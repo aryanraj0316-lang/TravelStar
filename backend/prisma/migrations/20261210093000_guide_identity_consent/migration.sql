@@ -1,0 +1,1 @@
+ALTER TYPE "ConsentCategory" ADD VALUE 'GUIDE_IDENTITY';

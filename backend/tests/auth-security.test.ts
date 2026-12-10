@@ -1,3 +1,4 @@
+import { guideIdentityFixture } from './guide-identity-fixture';
 jest.mock('../src/services/email', () => ({ sendEmail: jest.fn().mockResolvedValue({ sent: true }), isEmailConfigured: () => true }));
 import request from 'supertest';
 import app from '../src/app';
@@ -445,8 +446,8 @@ describe('Guide verification (docs/REMEDIATION.md §2.6)', () => {
       .post('/api/v1/guides/profile')
       .set('Authorization', `Bearer ${token}`)
       .send({
+        identity: guideIdentityFixture(),
         licenseNumber: `LIC-TEST-${runId}`,
-        licensePhotoUrl: 'https://example.com/license.jpg',
         experienceYears: 3,
         expertisePlaces: ['Jaipur'],
         languagesSpoken: ['English'],

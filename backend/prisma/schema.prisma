@@ -189,14 +189,13 @@ enum TransitMode {
   BUS
 }
 
-// The permission categories this app actually requests (docs/REMEDIATION.md
-// §12.3). No KYC entry — identity verification was removed outright in
-// §12.1, so there is nothing to consent to there.
+// Device permissions and explicit consent for private guide identity review.
 enum ConsentCategory {
   LOCATION
   CAMERA
   PHOTOS
   NOTIFICATIONS
+  GUIDE_IDENTITY
 }
 
 model User {
@@ -360,12 +359,9 @@ model Profile {
   verifiedBadge    Boolean  @default(false)
   rating           Float    @default(5.0)
 
-  // No KYC/Aadhaar document storage (docs/REMEDIATION.md §12.1). Storing
-  // raw Aadhaar numbers or ID/face images is not permitted for a private
-  // entity without a licensed KYC provider and field-level encryption;
-  // v1 does not do identity verification at all. If it is added later it
-  // must go through a KYC provider that returns only a pass/fail + a
-  // reference — never the document or the number.
+  // Guide identity review uses a separate encrypted, access-controlled
+  // GuideIdentityVerification record. Full Aadhaar numbers are not collected;
+  // applicants provide masked documents and only the last four digits.
 
   // Master switch, then per-category opt-outs (docs/REMEDIATION.md §8.18).
   // The categories mirror NotificationType; a push is sent only when the
@@ -411,7 +407,9 @@ model GuideProfile {
   userId          String             @unique
   user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   licenseNumber   String?            @unique
-  licensePhotoUrl String? // optional — v1 stores no credential documents (§12.1)
+  licensePhotoUrl String? // legacy; new credential images use private identity storage
+  identitySubmittedAt DateTime?
+  identityVerification GuideIdentityVerification?
   experienceYears Int
   expertisePlaces String[] // List of places/destinations
   languagesSpoken String[]
@@ -433,6 +431,24 @@ model GuideProfile {
   reels                   GuideReel[]
   timelineStopAssignments TripTimelineStopGuide[]
   serviceZones            GuideServiceZone[]
+}
+
+// Private applicant documents are never stored as publicly accessible URLs.
+model GuideIdentityVerification {
+  id String @id @default(uuid())
+  revision String @default(uuid())
+  guideProfileId String @unique
+  guideProfile GuideProfile @relation(fields: [guideProfileId], references: [id], onDelete: Cascade)
+  documentType String
+  numberLastFour String
+  payloadEncrypted String?
+  consentVersion String
+  consentedAt DateTime
+  submittedAt DateTime @default(now())
+  reviewedAt DateTime?
+  reviewedBy String?
+  purgeAfter DateTime
+  @@index([purgeAfter])
 }
 
 enum GuideLicenseReviewStatus {

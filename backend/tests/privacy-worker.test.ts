@@ -3,6 +3,7 @@ import { startPrivacyMaintenance, stopPrivacyMaintenance } from '../src/services
 
 jest.mock('../src/services/db', () => ({ __esModule: true, default: {
   $executeRaw: jest.fn().mockResolvedValue(0),
+  guideIdentityVerification: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
   mediaErasureJob: { findMany: jest.fn().mockResolvedValue([]) },
   travelStory: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
   safetyReport: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
@@ -23,6 +24,7 @@ test('keeps minute erasure retries while batching retention cleanup and remember
   expect(prisma.privacyMaintenanceState.findUnique).toHaveBeenCalledTimes(1);
   await jest.advanceTimersByTimeAsync(60_000);
   expect(prisma.travelStory.deleteMany).toHaveBeenCalledTimes(2);
+  expect(prisma.guideIdentityVerification.updateMany).toHaveBeenCalledTimes(2);
   expect(prisma.safetyReport.deleteMany).toHaveBeenCalledTimes(2);
   expect(prisma.moderationAction.deleteMany).toHaveBeenCalledTimes(2);
 });

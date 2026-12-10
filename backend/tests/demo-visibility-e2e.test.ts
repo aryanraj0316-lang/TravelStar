@@ -176,7 +176,7 @@ it('applies allowlist checks to guide, story, destination, and related guide-boo
   const guideOwner = await account('guide-owner');
   const allowed = await account('content-allowed');
   const ordinary = await account('content-ordinary');
-  const guide = await prisma.guideProfile.create({ data: {
+  const guide = await prisma.guideProfile.create({ data: { identitySubmittedAt: new Date(),
     userId: guideOwner.id,
     licenseNumber: `DEMO-${randomUUID()}`,
     verifiedStatus: 'VERIFIED',

@@ -16,6 +16,8 @@ import { env } from '../../config/env';
 import { createTripCoverUploadUrl, ObjectStorageNotConfiguredError } from '../../lib/object-storage';
 import { sendPushToUsers } from '../../lib/push';
 import { canAccessDemoChatRoom, canAccessDemoComponent, canAccessDemoEntity, demoReviewVisibilityWhere, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
+import { requireApprovedGuide } from '../../services/guide-identity';
+import { ApiError } from '../../lib/http';
 
 const router = Router();
 
@@ -867,14 +869,18 @@ router.post('/:id/timeline/:stopId/guide', async (req, res) => {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide not found.' } });
     }
 
-    const assignment = await prisma.tripTimelineStopGuide.upsert({
-      where: { tripTimelineStopId_guideProfileId: { tripTimelineStopId: stopId, guideProfileId } },
-      create: { tripTimelineStopId: stopId, guideProfileId, note: note ?? null },
-      update: { note: note ?? null },
+    const assignment = await prisma.$transaction(async tx => {
+      await requireApprovedGuide(tx, guideProfileId);
+      return tx.tripTimelineStopGuide.upsert({
+        where: { tripTimelineStopId_guideProfileId: { tripTimelineStopId: stopId, guideProfileId } },
+        create: { tripTimelineStopId: stopId, guideProfileId, note: note ?? null },
+        update: { note: note ?? null },
+      });
     });
 
     return res.status(201).json({ ok: true, data: assignment });
   } catch (err) {
+    if (err instanceof ApiError) throw err;
     logger.error('[Trips] Assign checkpoint guide error:', err);
     return res.status(500).json({ ok: false, error: { code: 'INTERNAL', message: 'Failed to assign guide.' } });
   }
@@ -1772,7 +1778,10 @@ router.post('/:tripId/quotes/:quoteId/status', async (req, res) => {
       });
     }
 
-    const updated = await prisma.guideQuote.update({ where: { id: quoteId }, data: { status: parsed.data.status } });
+    const updated = await prisma.$transaction(async tx => {
+      if (parsed.data.status === 'ACCEPTED') await requireApprovedGuide(tx, quote.guideProfileId);
+      return tx.guideQuote.update({ where: { id: quoteId }, data: { status: parsed.data.status } });
+    });
 
     const accepted = parsed.data.status === 'ACCEPTED';
     const title = accepted ? 'Your quote was accepted' : 'Your quote was declined';
@@ -1790,6 +1799,7 @@ router.post('/:tripId/quotes/:quoteId/status', async (req, res) => {
 
     return res.status(200).json({ ok: true, data: { id: updated.id, status: updated.status } });
   } catch (err) {
+    if (err instanceof ApiError) throw err;
     logger.error('[Trips] Quote decision error:', err);
     return res.status(500).json({ ok: false, error: { code: 'INTERNAL', message: 'Could not update the quote.' } });
   }

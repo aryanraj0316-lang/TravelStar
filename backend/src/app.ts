@@ -113,8 +113,23 @@ const isLargeUploadPath = (req: { path: string }) => LARGE_UPLOAD_PATHS.some((p)
 
 const standardJson = express.json({ limit: '256kb', verify: captureRawBody });
 const largeUploadJson = express.json({ limit: '32mb', verify: captureRawBody });
+const identityJson = express.json({ limit: '9mb' });
+const identityPaths = new Set(['/api/v1/guides/profile', '/api/v1/guides/identity']);
+let activeIdentityRequests = 0;
 
-app.use((req, res, next) => (isLargeUploadPath(req) ? largeUploadJson(req, res, next) : standardJson(req, res, next)));
+app.use((req, res, next) => {
+  if (identityPaths.has(req.path) && ['POST', 'PUT'].includes(req.method)) {
+    return authenticateJWT(req, res, () => {
+      if (activeIdentityRequests >= 2) return res.status(429).json({ ok: false, error: { code: 'UPLOAD_BUSY', message: 'Document uploads are busy. Try again shortly.' } });
+      activeIdentityRequests++;
+      let released = false;
+      const release = () => { if (!released) { released = true; activeIdentityRequests--; } };
+      res.once('finish', release); res.once('close', release);
+      return identityJson(req, res, next);
+    });
+  }
+  return isLargeUploadPath(req) ? largeUploadJson(req, res, next) : standardJson(req, res, next);
+});
 app.use(express.urlencoded({ extended: true, limit: '256kb' }));
 
 // This directory backs only the local-disk upload fallback used when

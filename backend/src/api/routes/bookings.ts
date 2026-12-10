@@ -9,6 +9,7 @@ import { sendPushToUsers } from '../../lib/push';
 import { hasGuideBookingEnded } from '../../services/guide-reviews';
 import { buildPage, cursorFilter, cursorPageQuerySchema, takeWithLookahead } from '../../lib/pagination';
 import { canAccessDemoComponent, canAccessDemoEntity, emitDemoAwareUserEvent, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
+import { requireApprovedGuide } from '../../services/guide-identity';
 
 const router = Router();
 
@@ -35,7 +36,7 @@ router.param('id', (req, res, next, id) => {
 
 async function createGuideBooking(data: Prisma.BookingUncheckedCreateInput & { guideProfileId: string; travelDate: Date; endDate?: Date | null }) {
   return prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${data.guideProfileId} FOR UPDATE`;
+    await requireApprovedGuide(tx, data.guideProfileId);
     const clash = await tx.booking.findFirst({ where: {
       guideProfileId: data.guideProfileId,
       travelDate: { lte: data.endDate ?? data.travelDate },
@@ -128,14 +129,14 @@ router.post('/', async (req, res) => {
   try {
     const pkg = await prisma.guidePackage.findUnique({
       where: { id: packageId },
-      include: { guide: { select: { id: true, userId: true, verifiedStatus: true } } },
+      include: { guide: { select: { id: true, userId: true, identitySubmittedAt: true, verifiedStatus: true } } },
     });
     if (!pkg) {
       return res
         .status(404)
         .json({ ok: false, error: { code: 'PACKAGE_NOT_FOUND', message: 'That package is no longer available.' } });
     }
-    if (pkg.guide.verifiedStatus !== 'VERIFIED') {
+    if (pkg.guide.verifiedStatus !== 'VERIFIED' || !pkg.guide.identitySubmittedAt) {
       return res.status(409).json({
         ok: false,
         error: { code: 'GUIDE_REVIEW_PENDING', message: 'This guide is not available for bookings yet.' },
@@ -249,12 +250,12 @@ router.post('/hire', async (req, res) => {
   try {
     const guide = await prisma.guideProfile.findUnique({
       where: { id: guideProfileId },
-      select: { id: true, userId: true, verifiedStatus: true },
+      select: { id: true, userId: true, identitySubmittedAt: true, verifiedStatus: true },
     });
     if (!guide) {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide not found.' } });
     }
-    if (guide.verifiedStatus !== 'VERIFIED') {
+    if (guide.verifiedStatus !== 'VERIFIED' || !guide.identitySubmittedAt) {
       return res.status(409).json({
         ok: false,
         error: { code: 'GUIDE_REVIEW_PENDING', message: 'This guide is not available for bookings yet.' },
@@ -534,7 +535,8 @@ router.post('/:id/status', async (req, res) => {
 
     const updated = await prisma.$transaction(async (tx) => {
       if (booking.guideProfileId) {
-        await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${booking.guideProfileId} FOR UPDATE`;
+        if (status === 'CONFIRMED') await requireApprovedGuide(tx, booking.guideProfileId);
+        else await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${booking.guideProfileId} FOR UPDATE`;
       }
       if (status === 'CONFIRMED' && booking.guideProfileId) {
         const clash = await tx.booking.findFirst({ where: {

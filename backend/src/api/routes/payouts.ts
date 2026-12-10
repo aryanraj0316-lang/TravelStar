@@ -14,6 +14,7 @@ import { remoteMediaUrl } from '../../lib/validators';
 import { invalidateTrendingDestinations } from './destinations';
 import { DEMO_COMPONENTS, DEMO_COMPONENT_LABELS, DEMO_ENTITY_TYPES, type DemoEntityType } from '../../services/demo-visibility';
 import { assertDemoMediaPrivate } from '../../services/media-access';
+import { decryptGuideIdentity } from '../../services/guide-identity';
 
 const router = Router();
 
@@ -461,7 +462,7 @@ router.get('/admin/directory', async (req, res) => {
       where: search ? { OR: [{ id: search }, { user: userSearch }] } : {},
       select: {
         id: true, userId: true, user: { select: person }, licenseNumber: true,
-        licenseReviewStatus: true, verifiedStatus: true, experienceYears: true, expertisePlaces: true, languagesSpoken: true,
+        identitySubmittedAt: true, licenseReviewStatus: true, verifiedStatus: true, experienceYears: true, expertisePlaces: true, languagesSpoken: true,
         hourlyRate: true, dailyRate: true, availability: true, rating: true, createdAt: true, updatedAt: true,
         packages: true, serviceZones: true, _count: { select: { bookings: true, reviews: true, quotes: true } },
       },
@@ -648,24 +649,63 @@ router.post('/admin/guides/:guideId/license/approve', async (req, res) => {
 
 router.post('/admin/guides/:guideId/guide/approve', async (req, res) => {
   if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can approve guides.');
-  if (!adminGuideApproval.safeParse(req.body).success) return fail(res, 400, 'VALIDATION_FAILED', 'Invalid guide decision.');
+  const input = z.object({ decision: z.literal('APPROVED'), identityReviewed: z.literal(true), expectedIdentityRevision: z.string().uuid() }).safeParse(req.body);
+  if (!input.success) return fail(res, 400, 'IDENTITY_REVIEW_REQUIRED', 'Open and review the current ID document and portrait before approving this guide.');
 
   const guideId = req.params.guideId!;
-  const guide = await prisma.guideProfile.findUnique({
-    where: { id: guideId },
-    select: { id: true, licenseNumber: true, licenseReviewStatus: true, verifiedStatus: true },
+  const result = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${guideId} FOR UPDATE`;
+    const guide = await tx.guideProfile.findUnique({ where: { id: guideId }, include: { identityVerification: true } });
+    if (!guide) return { error: 'NOT_FOUND' } as const;
+    if (guide.verifiedStatus !== 'PENDING') return { error: 'GUIDE_NOT_PENDING' } as const;
+    if (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED') return { error: 'LICENSE_REVIEW_REQUIRED' } as const;
+    const identity = guide.identityVerification;
+    if (!identity?.payloadEncrypted || identity.purgeAfter <= new Date()) return { error: 'IDENTITY_DOCUMENTS_REQUIRED' } as const;
+    if (identity.revision !== input.data.expectedIdentityRevision) return { error: 'IDENTITY_CHANGED' } as const;
+    try { decryptGuideIdentity(identity.payloadEncrypted, guide.userId); } catch { return { error: 'IDENTITY_DOCUMENTS_UNAVAILABLE' } as const; }
+    const now = new Date();
+    await tx.guideIdentityVerification.update({ where: { id: identity.id }, data: { reviewedAt: now, reviewedBy: requireUserId(req), purgeAfter: new Date(now.getTime() + 30 * 86_400_000) } });
+    await tx.portalAdminLog.create({ data: { adminId: requireUserId(req), action: `GUIDE_IDENTITY_APPROVED:${guideId}:${identity.submittedAt.toISOString()}` } });
+    const updated = await tx.guideProfile.update({ where: { id: guideId }, data: { verifiedStatus: 'VERIFIED' } });
+    return { id: updated.id, verifiedStatus: updated.verifiedStatus } as const;
   });
-  if (!guide) return fail(res, 404, 'NOT_FOUND', 'Guide application not found.');
-  if (guide.verifiedStatus !== 'PENDING') return fail(res, 409, 'GUIDE_NOT_PENDING', 'This guide is not awaiting approval.');
-  if (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED') {
-    return fail(res, 409, 'LICENSE_REVIEW_REQUIRED', 'Approve the supplied licence first, then approve the guide separately.');
-  }
+  if ('error' in result) return fail(res, result.error === 'NOT_FOUND' ? 404 : 409, result.error, 'Guide approval requires the current ID document and portrait, a pending application, and approval of any supplied licence. Reload the review if documents changed.');
+  return res.json({ ok: true, data: result });
+});
 
-  const [, updated] = await prisma.$transaction([
-    prisma.portalAdminLog.create({ data: { adminId: requireUserId(req), action: `GUIDE_APPROVED:${guideId}` } }),
-    prisma.guideProfile.update({ where: { id: guideId }, data: { verifiedStatus: 'VERIFIED' } }),
-  ]);
-  return res.json({ ok: true, data: { id: updated.id, verifiedStatus: updated.verifiedStatus } });
+router.post('/admin/guides/:guideId/identity/reject', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can review guide documents.');
+  const input = z.object({ expectedIdentityRevision: z.string().uuid(), reason: z.enum(['UNMASKED_ID', 'UNCLEAR', 'MISMATCH', 'OTHER']) }).safeParse(req.body);
+  if (!input.success) return fail(res, 400, 'VALIDATION_FAILED', 'Select a review reason and reload the current submission.');
+  const result = await prisma.$transaction(async tx => {
+    const guideId = req.params.guideId!;
+    await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${guideId} FOR UPDATE`;
+    const identity = await tx.guideIdentityVerification.findUnique({ where: { guideProfileId: guideId } });
+    if (!identity || identity.revision !== input.data.expectedIdentityRevision) return false;
+    const now = new Date();
+    await tx.guideIdentityVerification.update({ where: { id: identity.id }, data: { payloadEncrypted: null, reviewedAt: now, reviewedBy: requireUserId(req), purgeAfter: now } });
+    await tx.guideProfile.update({ where: { id: guideId }, data: { verifiedStatus: 'REJECTED' } });
+    await tx.portalAdminLog.create({ data: { adminId: requireUserId(req), action: `GUIDE_IDENTITY_REJECTED:${guideId}:${input.data.reason}` } });
+    return true;
+  });
+  if (!result) return fail(res, 409, 'IDENTITY_CHANGED', 'Reload the current submission before reviewing it.');
+  return res.json({ ok: true, data: { rejected: true } });
+});
+
+router.get('/admin/guides/:guideId/identity', async (req, res) => {
+  if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can view guide identity documents.');
+  res.set('Cache-Control', 'no-store');
+  const identity = await prisma.guideIdentityVerification.findUnique({ where: { guideProfileId: req.params.guideId! }, include: { guideProfile: { select: { userId: true } } } });
+  if (!identity) return res.json({ ok: true, data: null });
+  let images: { document: string; portrait: string } | null = null;
+  if (identity.payloadEncrypted && identity.purgeAfter > new Date()) {
+    try {
+      const payload = decryptGuideIdentity(identity.payloadEncrypted, identity.guideProfile.userId);
+      images = { document: `data:${payload.document.contentType};base64,${payload.document.base64}`, portrait: `data:${payload.portrait.contentType};base64,${payload.portrait.base64}` };
+    } catch { return fail(res, 503, 'IDENTITY_DOCUMENTS_UNAVAILABLE', 'Documents could not be decrypted. Do not approve this application.'); }
+  }
+  await prisma.portalAdminLog.create({ data: { adminId: requireUserId(req), action: `GUIDE_IDENTITY_VIEWED:${req.params.guideId}` } });
+  return res.json({ ok: true, data: { revision: identity.revision, documentType: identity.documentType, numberLastFour: identity.numberLastFour, submittedAt: identity.submittedAt, consentedAt: identity.consentedAt, purgeAfter: identity.purgeAfter, reviewedAt: identity.reviewedAt, images } });
 });
 
 

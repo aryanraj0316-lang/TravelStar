@@ -1431,10 +1431,18 @@ export const apiService = {
     });
   },
 
-  async approveAdminGuide(token: string, guideId: string): Promise<{ id: string; verifiedStatus: string } | null> {
+  async approveAdminGuide(token: string, guideId: string, expectedIdentityRevision: string): Promise<{ id: string; verifiedStatus: string } | null> {
     return request(`/payouts/admin/guides/${guideId}/guide/approve`, {
-      isolatedToken: token, method: 'POST', body: JSON.stringify({ decision: 'APPROVED' }),
+      isolatedToken: token, method: 'POST', body: JSON.stringify({ decision: 'APPROVED', identityReviewed: true, expectedIdentityRevision }),
     });
+  },
+
+  async getAdminGuideIdentity(token: string, guideId: string): Promise<import('@/types/api').AdminGuideIdentity | null> {
+    return request(`/payouts/admin/guides/${guideId}/identity`, { isolatedToken: token });
+  },
+
+  async rejectAdminGuideIdentity(token: string, guideId: string, expectedIdentityRevision: string, reason: 'UNMASKED_ID' | 'UNCLEAR' | 'MISMATCH' | 'OTHER'): Promise<unknown> {
+    return request(`/payouts/admin/guides/${guideId}/identity/reject`, { isolatedToken: token, method: 'POST', body: JSON.stringify({ expectedIdentityRevision, reason }) });
   },
 
   async getAdminDemoAccess(token: string, entityType: DemoEntityType, entityId: string): Promise<AdminDemoAccess | null> {
@@ -1551,6 +1559,7 @@ export const apiService = {
   // no way to actually become a guide through the app. Always starts
   // PENDING; the admin portal reviews any supplied licence and separately approves the guide.
   async applyGuideProfile(data: {
+    identity: import('@/types/api').GuideIdentityInput;
     licenseNumber?: string;
     licensePhotoUrl?: string;
     experienceYears: number;
@@ -1562,7 +1571,12 @@ export const apiService = {
     return request('/guides/profile', {
       method: 'POST',
       body: JSON.stringify(data),
+      noRetry: true,
     });
+  },
+
+  async submitGuideIdentity(data: import('@/types/api').GuideIdentityInput): Promise<GuideProfile | null> {
+    return request('/guides/identity', { method: 'PUT', body: JSON.stringify(data), noRetry: true });
   },
 
   async getEarnings(guideId: string): Promise<GuideEarnings | null> {

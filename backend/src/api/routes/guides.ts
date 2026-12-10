@@ -16,6 +16,7 @@ import {
   recomputeGuideRating,
 } from '../../services/guide-reviews';
 import { canAccessDemoComponent, canAccessDemoEntity, demoReviewVisibilityWhere, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
+import { decryptGuideIdentity, encryptGuideIdentity, guideIdentitySchema, identityRecord } from '../../services/guide-identity';
 
 const router = Router();
 
@@ -81,7 +82,7 @@ async function assertOwnsGuideProfile(
 ): Promise<boolean> {
   const guide = await prisma.guideProfile.findUnique({
     where: { id: guideProfileId },
-    select: { userId: true, verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true },
+    select: { userId: true, identitySubmittedAt: true, verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true },
   });
 
   if (!guide) {
@@ -98,7 +99,7 @@ async function assertOwnsGuideProfile(
     return false;
   }
 
-  if ((guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) && !isAdmin(req)) {
+  if ((!guide.identitySubmittedAt || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) && !isAdmin(req)) {
     res
       .status(403)
       .json({ ok: false, error: { code: 'GUIDE_REVIEW_PENDING', message: 'Guide tools are available after admin approval.' } });
@@ -129,7 +130,7 @@ router.get('/', async (req, res) => {
       demoReviewVisibilityWhere(userId, admin),
     ]);
     const rows = await prisma.guideProfile.findMany({
-      where: { AND: [cursorFilter(cursor), { verifiedStatus: 'VERIFIED' }, { OR: [{ licenseNumber: null }, { licenseReviewStatus: 'APPROVED' }] }, { OR: [{ reviewOnly: false }, { userId: req.user?.id ?? '' }] },
+      where: { AND: [cursorFilter(cursor), { verifiedStatus: 'VERIFIED', identitySubmittedAt: { not: null } }, { OR: [{ licenseNumber: null }, { licenseReviewStatus: 'APPROVED' }] }, { OR: [{ reviewOnly: false }, { userId: req.user?.id ?? '' }] },
         { id: { notIn: hiddenGuides } }, { userId: { notIn: hiddenUsers } }] },
       // Strictly createdAt-desc: cursorFilter pages on `createdAt < cursor`,
       // so any other sort key silently skips rows across pages. Sorting
@@ -221,14 +222,14 @@ router.get('/profile', async (req, res) => {
 // 1b. Apply to become a guide. Every application starts PENDING; any
 // supplied licence has its own review status, and guide approval is separate.
 const createGuideProfileSchema = z.object({
+  identity: guideIdentitySchema,
   licenseNumber: z.preprocess(
     (value) => typeof value === 'string' && value.trim() === '' ? undefined : value,
     z.string().trim().min(4).max(64).optional(),
   ),
-  // Optional: v1 does not store identity/credential documents
-  // (docs/REMEDIATION.md §12.1). An admin verifies the licence number
-  // out-of-band before moving the profile to VERIFIED.
-  licensePhotoUrl: remoteMediaUrl.optional(),
+  // Public credential URLs are retired. Identity images use the encrypted
+  // private application payload instead.
+  licensePhotoUrl: z.never().optional(),
   experienceYears: z.number().int().min(0).max(80),
   expertisePlaces: z.array(z.string().trim().min(1)).min(1).max(50),
   languagesSpoken: z.array(z.string().trim().min(1)).min(1).max(20),
@@ -245,7 +246,9 @@ router.post('/profile', async (req, res) => {
         ok: false,
         error: {
           code: 'VALIDATION_FAILED',
-          message: 'Please check the guide application details.',
+          message: parsed.error.issues.some(issue => issue.path[0] === 'identity')
+            ? 'Add a government ID image, ID details, a separate portrait and consent. For Aadhaar, use a masked image and only its last four digits. Update the app if these fields are missing.'
+            : 'Please check the guide application details.',
           details: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
         },
       });
@@ -264,27 +267,74 @@ router.post('/profile', async (req, res) => {
         });
     }
 
-    const { licenseNumber, licensePhotoUrl, ...rest } = parsed.data;
-    const guide = await prisma.guideProfile.create({
+    const { licenseNumber, identity, experienceYears, expertisePlaces, languagesSpoken, hourlyRate, dailyRate } = parsed.data;
+    let encrypted: string;
+    try { encrypted = encryptGuideIdentity(identity, userId); }
+    catch { return res.status(400).json({ ok: false, error: { code: 'INVALID_IDENTITY_IMAGES', message: 'Both a valid ID image and guide portrait are required. Use JPEG or PNG, under 3 MB and 4096 pixels per side.' } }); }
+    const guide = await prisma.$transaction(async tx => {
+      const profile = await tx.guideProfile.create({
       data: {
         userId,
-        ...rest,
+        experienceYears, expertisePlaces, languagesSpoken, hourlyRate, dailyRate,
         licenseNumber: licenseNumber ?? null,
         licenseReviewStatus: licenseNumber ? 'PENDING' : 'NOT_PROVIDED',
-        licensePhotoUrl: licensePhotoUrl ?? null,
+        identitySubmittedAt: new Date(),
+        identityVerification: { create: identityRecord(identity, encrypted) },
         availability: {},
         verifiedStatus: 'PENDING',
       },
       include: { packages: true },
+      });
+      await tx.consentRecord.create({ data: { userId, category: 'GUIDE_IDENTITY', granted: true, policyVersion: identity.consentVersion } });
+      return profile;
     });
 
     return res.status(201).json({ ok: true, data: guide });
   } catch (err) {
-    logger.error('[Guides] Create profile error:', err);
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'P2002') return res.status(409).json({ ok: false, error: { code: 'GUIDE_PROFILE_EXISTS', message: 'An application already exists for this account or submitted licence.' } });
+    logger.error({ code: err && typeof err === 'object' && 'code' in err ? String(err.code) : 'INTERNAL' }, '[Guides] Could not save application');
     return res
       .status(500)
       .json({ ok: false, error: { code: 'INTERNAL', message: 'Could not submit your application.' } });
   }
+});
+
+// Existing applicants can submit missing documents or replace a rejected
+// application. Replacement always revokes guide approval atomically.
+router.get('/identity', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const ownerId = requireUserId(req);
+  const identity = await prisma.guideIdentityVerification.findFirst({ where: { guideProfile: { userId: ownerId } } });
+  if (!identity) return res.json({ ok: true, data: null });
+  let images: { document: string; portrait: string } | null = null;
+  if (identity.payloadEncrypted && identity.purgeAfter > new Date()) {
+    try {
+      const payload = decryptGuideIdentity(identity.payloadEncrypted, ownerId);
+      images = { document: `data:${payload.document.contentType};base64,${payload.document.base64}`, portrait: `data:${payload.portrait.contentType};base64,${payload.portrait.base64}` };
+    } catch { return res.status(503).json({ ok: false, error: { code: 'IDENTITY_DOCUMENTS_UNAVAILABLE', message: 'Documents could not be retrieved.' } }); }
+  }
+  return res.json({ ok: true, data: { documentType: identity.documentType, numberLastFour: identity.numberLastFour, submittedAt: identity.submittedAt, reviewedAt: identity.reviewedAt, images } });
+});
+
+router.put('/identity', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const parsed = guideIdentitySchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'Provide a government ID image, ID details, portrait and consent. Aadhaar must be masked, with only its last four digits.' } });
+  let encrypted: string;
+  const userId = requireUserId(req);
+  try { encrypted = encryptGuideIdentity(parsed.data, userId); }
+  catch { return res.status(400).json({ ok: false, error: { code: 'INVALID_IDENTITY_IMAGES', message: 'Choose valid JPEG or PNG images under 3 MB and 4096 pixels per side.' } }); }
+  const saved = await prisma.$transaction(async tx => {
+    const profile = await tx.guideProfile.findUnique({ where: { userId }, select: { id: true } });
+    if (!profile) return null;
+    await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${profile.id} FOR UPDATE`;
+    const record = identityRecord(parsed.data, encrypted);
+    await tx.guideIdentityVerification.upsert({ where: { guideProfileId: profile.id }, create: { guideProfileId: profile.id, ...record }, update: record });
+    await tx.consentRecord.create({ data: { userId, category: 'GUIDE_IDENTITY', granted: true, policyVersion: parsed.data.consentVersion } });
+    return tx.guideProfile.update({ where: { id: profile.id }, data: { identitySubmittedAt: record.submittedAt, verifiedStatus: 'PENDING' }, include: { packages: true } });
+  });
+  if (!saved) return res.status(404).json({ ok: false, error: { code: 'GUIDE_PROFILE_NOT_FOUND', message: 'Apply to become a guide first.' } });
+  return res.json({ ok: true, data: saved });
 });
 
 // docs/REMEDIATION.md §8.17 — a presigned upload URL for a story cover
@@ -299,9 +349,9 @@ const guideMediaUploadUrlSchema = z.object({
 router.post('/media-upload-url', async (req, res) => {
   const guide = await prisma.guideProfile.findUnique({
     where: { userId: requireUserId(req) },
-    select: { verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true },
+    select: { identitySubmittedAt: true, verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true },
   });
-  if (!guide || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) {
+  if (!guide || !guide.identitySubmittedAt || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) {
     return res.status(403).json({ ok: false, error: { code: 'GUIDE_REVIEW_PENDING', message: 'Guide uploads are available after admin approval.' } });
   }
   const parsed = guideMediaUploadUrlSchema.safeParse(req.body);
@@ -359,6 +409,7 @@ router.post('/:id/verify', requireRole(['ADMIN']), async (req, res) => {
       .status(400)
       .json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'decision must be VERIFIED or REJECTED.' } });
   }
+  if (parsed.data.decision === 'VERIFIED') return res.status(409).json({ ok: false, error: { code: 'IDENTITY_REVIEW_REQUIRED', message: 'Use the admin portal to review the current private ID document and portrait before approving a guide.' } });
 
   const id = req.params.id!;
   const adminId = requireUserId(req);
@@ -369,13 +420,6 @@ router.post('/:id/verify', requireRole(['ADMIN']), async (req, res) => {
       return res
         .status(404)
         .json({ ok: false, error: { code: 'GUIDE_PROFILE_NOT_FOUND', message: 'Guide profile not found.' } });
-    }
-
-    if (parsed.data.decision === 'VERIFIED' && guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED') {
-      return res.status(409).json({
-        ok: false,
-        error: { code: 'LICENSE_REVIEW_REQUIRED', message: 'Approve the supplied licence before approving this guide.' },
-      });
     }
 
     const [updated] = await prisma.$transaction([
@@ -535,8 +579,8 @@ router.get('/:id/earnings', async (req, res) => {
 router.get('/:id/packages', async (req, res) => {
   const { id } = req.params;
   try {
-    const guide = await prisma.guideProfile.findUnique({ where: { id }, select: { verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true } });
-    if (!guide || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) {
+    const guide = await prisma.guideProfile.findUnique({ where: { id }, select: { identitySubmittedAt: true, verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true } });
+    if (!guide || !guide.identitySubmittedAt || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide listing not found.' } });
     }
     const packages = await prisma.guidePackage.findMany({
@@ -744,8 +788,8 @@ const serviceZoneSchema = z.object({
 router.get('/:id/service-zones', async (req, res) => {
   const { id } = req.params;
   try {
-    const guide = await prisma.guideProfile.findUnique({ where: { id }, select: { verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true } });
-    if (!guide || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) {
+    const guide = await prisma.guideProfile.findUnique({ where: { id }, select: { identitySubmittedAt: true, verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true } });
+    if (!guide || !guide.identitySubmittedAt || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide listing not found.' } });
     }
     const zones = await prisma.guideServiceZone.findMany({
@@ -914,8 +958,8 @@ router.get('/:id/reels', async (req, res) => {
   const { limit, cursor } = parsedQuery.data;
 
   try {
-    const guide = await prisma.guideProfile.findUnique({ where: { id }, select: { verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true } });
-    if (!guide || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) {
+    const guide = await prisma.guideProfile.findUnique({ where: { id }, select: { identitySubmittedAt: true, verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true } });
+    if (!guide || !guide.identitySubmittedAt || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide listing not found.' } });
     }
     const rows = await prisma.guideReel.findMany({

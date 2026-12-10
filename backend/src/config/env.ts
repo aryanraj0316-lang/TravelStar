@@ -79,6 +79,7 @@ const envSchema = z.object({
   ADMIN_PORTAL_USERNAME: z.string().regex(/^[a-z0-9][a-z0-9._-]{2,63}$/).optional(),
   ADMIN_PORTAL_PASSWORD_HASH: z.string().startsWith('$argon2id$').optional(),
   TRAVELLER_PROFILE_ENCRYPTION_KEY: z.string().min(32).optional(),
+  GUIDE_IDENTITY_ENCRYPTION_KEY: z.string().min(32).optional(),
   // Explicit opt-in for localhost-only admin convenience during development.
   LOCAL_ADMIN_AUTO_SIGN_IN: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   // Automated tests only; never enables unpaid bookings in development or production.

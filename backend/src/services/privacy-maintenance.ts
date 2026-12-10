@@ -182,6 +182,10 @@ export async function removeUnsentChatAttachments(cutoff = new Date(Date.now() -
   `;
 }
 
+export function purgeExpiredGuideIdentity(now = new Date()) {
+  return prisma.guideIdentityVerification.updateMany({ where: { purgeAfter: { lte: now }, payloadEncrypted: { not: null } }, data: { payloadEncrypted: null } });
+}
+
 export function startPrivacyMaintenance() {
   let migrationComplete = false;
   let lastRetentionCleanup = 0;
@@ -194,6 +198,7 @@ export function startPrivacyMaintenance() {
       // cleanup avoids three idle database writes every minute.
       if (Date.now() - lastRetentionCleanup >= 3600_000) {
         await removeUnsentChatAttachments();
+        await purgeExpiredGuideIdentity();
         await prisma.travelStory.deleteMany({ where: { createdAt: { lte: new Date(Date.now() - 86_400_000) } } });
         const safetyRetention = new Date(Date.now() - 180 * 86400_000);
         await prisma.safetyReport.deleteMany({ where: { createdAt: { lt: safetyRetention } } });

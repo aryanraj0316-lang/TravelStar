@@ -1,3 +1,4 @@
+import { guideIdentityFixture } from './guide-identity-fixture';
 import request from 'supertest';
 import app from '../src/app';
 import prisma from '../src/services/db';
@@ -34,6 +35,7 @@ async function createGuide(label: string): Promise<{ guideProfileId: string; tok
     .post('/api/v1/guides/profile')
     .set('Authorization', `Bearer ${account.token}`)
     .send({
+        identity: guideIdentityFixture(),
       licenseNumber: `LIC-HIRE-${label}-${runId}`,
       experienceYears: 6,
       expertisePlaces: ['Jaipur'],
@@ -44,7 +46,7 @@ async function createGuide(label: string): Promise<{ guideProfileId: string; tok
     });
   expect(res.status).toBeLessThan(300);
   createdGuideProfileIds.push(res.body.data.id);
-  await prisma.guideProfile.update({ where: { id: res.body.data.id }, data: { verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
+  await prisma.guideProfile.update({ where: { id: res.body.data.id }, data: { identitySubmittedAt: new Date(), verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
   return { guideProfileId: res.body.data.id, token: account.token, userId: account.userId };
 }
 

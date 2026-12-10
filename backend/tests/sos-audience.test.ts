@@ -1,3 +1,4 @@
+import { guideIdentityFixture } from './guide-identity-fixture';
 import request from 'supertest';
 import app from '../src/app';
 import { bookAsMember } from './book-member';
@@ -185,6 +186,7 @@ describe('SOS', () => {
       .post('/api/v1/guides/profile')
       .set('Authorization', `Bearer ${guideAccount.token}`)
       .send({
+        identity: guideIdentityFixture(),
         licenseNumber: `LIC-SOS-${runId}`,
         experienceYears: 3,
         expertisePlaces: ['Jaipur'],
@@ -195,7 +197,7 @@ describe('SOS', () => {
       });
     expect(guideProfile.status).toBeLessThan(300);
     createdGuideProfileIds.push(guideProfile.body.data.id);
-    await prisma.guideProfile.update({ where: { id: guideProfile.body.data.id }, data: { verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
+    await prisma.guideProfile.update({ where: { id: guideProfile.body.data.id }, data: { identitySubmittedAt: new Date(), verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
 
     const stop = await prisma.tripTimelineStop.findFirst({ where: { tripId } });
     const assigned = await request(app)
