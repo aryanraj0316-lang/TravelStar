@@ -132,8 +132,7 @@ export function AdminDeleteReview({
                   <>
                     <Text style={s.label}>Verify your admin identity</Text>
                     <Text style={s.text}>
-                      Re-enter the admin portal password to confirm this action. This does not use the selected user's
-                      password.
+                      Re-enter the admin portal password to confirm this action. This does not use the selected account password.
                     </Text>
                     <TextInput
                       accessibilityLabel="Admin password for deletion"
