@@ -120,6 +120,12 @@ export function createSocketServer(httpServer: HttpServer): Server {
 
   io.on('connection', (socket) => {
     const userId = getSocketUserId(socket);
+    socket.use((_packet, next) => {
+      void prisma.userSafetyStatus.findUnique({ where: { userId } }).then(state => {
+        if (state?.suspended || (socket.data.sessionVersion ?? 0) !== (state?.sessionVersion ?? 0)) { socket.disconnect(true); next(new Error('ACCOUNT_SUSPENDED')); }
+        else next();
+      }).catch(() => next(new Error('UNAUTHORIZED')));
+    });
     if (!userId) {
       socket.disconnect(true);
       return;

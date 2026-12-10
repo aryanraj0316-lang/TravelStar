@@ -203,7 +203,7 @@ router.post('/register', async (req, res) => {
       include: USER_INCLUDE,
     });
 
-    const accessToken = issueAccessToken({
+    const accessToken = await issueAccessToken({
       id: user.id,
       userId: user.id,
       role: user.role,
@@ -328,6 +328,7 @@ router.post('/login', async (req, res) => {
 
     const ok = await verifyPassword(user.passwordHash, password);
     if (!ok) return await invalid();
+    if ((await prisma.userSafetyStatus.findUnique({ where: { userId: user.id } }))?.suspended) return res.status(403).json({ ok: false, error: { code: 'ACCOUNT_SUSPENDED', message: 'Your account is suspended. Contact support to appeal.' } });
 
     await recordSuccess(loginKey);
 
@@ -336,7 +337,7 @@ router.post('/login', async (req, res) => {
       return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'This account cannot access the admin portal.' } });
     }
 
-    const accessToken = issueAccessToken({
+    const accessToken = await issueAccessToken({
       id: user.id,
       userId: user.id,
       role: user.role,
@@ -396,7 +397,7 @@ router.post('/refresh', async (req, res) => {
         });
     }
 
-    const accessToken = issueAccessToken({
+    const accessToken = await issueAccessToken({
       id: user.id,
       userId: user.id,
       role: user.role,

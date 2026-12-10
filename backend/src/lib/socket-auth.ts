@@ -4,6 +4,7 @@ import type { Socket } from 'socket.io';
 import { env } from '../config/env';
 
 interface SocketAuthData {
+  sessionVersion: number;
   userId: string;
   role: string;
 }
@@ -35,10 +36,10 @@ export function socketAuthMiddleware(
       next(new Error('UNAUTHORIZED'));
       return;
     }
-    const data: SocketAuthData = { userId, role: decoded.role };
+    const data: SocketAuthData = { userId, role: decoded.role, sessionVersion: decoded.sessionVersion ?? 0 };
     socket.data = data;
-    prisma.user.findUnique({ where: { id: userId }, select: { id: true, safetyStatus: { select: { suspended: true } } } }).then(user => {
-      next(user && !user.safetyStatus?.suspended ? undefined : new Error('UNAUTHORIZED'));
+    prisma.user.findUnique({ where: { id: userId }, select: { id: true, safetyStatus: { select: { suspended: true, sessionVersion: true } } } }).then(user => {
+      next(user && !user.safetyStatus?.suspended && data.sessionVersion === (user.safetyStatus?.sessionVersion ?? 0) ? undefined : new Error('UNAUTHORIZED'));
     }).catch(() => next(new Error('UNAUTHORIZED')));
   });
 }

@@ -1,6 +1,7 @@
 import type { Request } from 'express';
 import type { Prisma } from '@prisma/client';
 import prisma from './db';
+import { archivedEntityIds, canReadArchivedEntity } from './entity-lifecycle';
 
 /** Entity kinds supported by the centralized demo restriction registry. */
 export const DEMO_ENTITY_TYPES = [
@@ -67,6 +68,7 @@ export async function hiddenDemoEntityIds(
   administrator = false,
 ): Promise<string[]> {
   if (administrator) return [];
+  const archived = await archivedEntityIds(entityType);
   const rows = await prisma.demoEntity.findMany({
     where: { entityType },
     select: {
@@ -78,9 +80,9 @@ export async function hiddenDemoEntityIds(
       },
     },
   });
-  if (!rows.length) return [];
+  if (!rows.length) return archived;
   const ownedIds = await ownedDemoEntityIds(entityType, userId);
-  return rows.filter((row) => row.access.length === 0 && !ownedIds.has(row.entityId)).map((row) => row.entityId);
+  return [...new Set([...archived, ...rows.filter((row) => row.access.length === 0 && !ownedIds.has(row.entityId)).map((row) => row.entityId)])];
 }
 
 /** Aggregate reviews only across records the caller is allowed to discover.
@@ -130,6 +132,7 @@ export async function canAccessDemoEntity(
   administrator = false,
 ): Promise<boolean> {
   if (administrator) return true;
+  if (!(await canReadArchivedEntity(entityType, entityId, userId))) return false;
   const restriction = await prisma.demoEntity.findUnique({
     where: { entityType_entityId: { entityType, entityId } },
     select: { id: true },
@@ -156,7 +159,8 @@ export async function canAccessDemoComponent(
  * whose identity or messages would be disclosed through the room. */
 export async function canAccessDemoChatRoom(roomId: string, userId: string, administrator = false): Promise<boolean> {
   if (administrator) return true;
-  const account = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
+  const account = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, safetyStatus: { select: { suspended: true } } } });
+  if (account?.safetyStatus?.suspended) return false;
   if (account?.role === 'ADMIN') return true;
   const room = await prisma.chatRoom.findUnique({
     where: { id: roomId },
@@ -214,17 +218,18 @@ export async function emitDemoAwareUserEvent<TPayload extends object>(
 }
 
 export async function canReceiveDemoEvent(userId: string, context: Record<string, unknown> = {}): Promise<boolean> {
-  const account = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
+  const account = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, safetyStatus: { select: { suspended: true } } } });
+  if (account?.safetyStatus?.suspended) return false;
   if (account?.role === 'ADMIN') return true;
   let eventContext = context;
-  const hasEntityContext = ['tripId', 'joinRequestId', 'bookingId', 'guideProfileId', 'subjectUserId', 'chatRoomId', 'componentId', 'demoComponentId']
+  const hasEntityContext = ['tripId', 'joinRequestId', 'bookingId', 'guideProfileId', 'guideAssignmentId', 'subjectUserId', 'chatRoomId', 'componentId', 'demoComponentId']
     .some((key) => typeof context[key] === 'string' && context[key]);
   const notificationId = typeof context.notificationId === 'string' ? context.notificationId :
     (typeof context.id === 'string' ? context.id : null);
   if (!hasEntityContext && notificationId) {
     const notification = await prisma.notification.findUnique({
       where: { id: notificationId },
-      select: { tripId: true, joinRequestId: true, bookingId: true, subjectUserId: true, chatRoomId: true, demoComponentId: true },
+      select: { guideAssignmentId: true, tripId: true, joinRequestId: true, bookingId: true, subjectUserId: true, chatRoomId: true, demoComponentId: true },
     });
     if (notification) eventContext = {
       ...context,
@@ -273,6 +278,12 @@ export async function canReceiveDemoEvent(userId: string, context: Record<string
     subjectUserId = booking.userId;
   }
 
+  const guideAssignmentId = id('guideAssignmentId');
+  if (guideAssignmentId) {
+    const assignment = await prisma.tripTimelineStopGuide.findUnique({ where: { id: guideAssignmentId }, select: { guideProfileId: true, guideProfile: { select: { userId: true } }, tripTimelineStop: { select: { tripId: true } } } });
+    if (!assignment || !(await canAccessDemoEntity('GUIDE', assignment.guideProfileId, userId)) || !(await canAccessDemoEntity('USER', assignment.guideProfile.userId, userId))) return false;
+    tripId = assignment.tripTimelineStop.tripId;
+  }
   const guideProfileId = id('guideProfileId');
   if (guideProfileId) {
     const [profileAllowed, guide] = await Promise.all([
@@ -357,7 +368,13 @@ export async function demoNotificationVisibilityWhere(userId: string, administra
     ...userJoinRequests.map((request) => request.id),
   ])];
   const hiddenGuideBookingIds = [...new Set([...hiddenGuideBookings, ...linkedGuideBookings.map((booking) => booking.id)])];
+  const hiddenAssignments = hiddenGuides.length || hiddenUsers.length || allHiddenTrips.length ? await prisma.tripTimelineStopGuide.findMany({ where: { OR: [
+    ...(hiddenGuides.length ? [{ guideProfileId: { in: hiddenGuides } }] : []),
+    ...(hiddenUsers.length ? [{ guideProfile: { userId: { in: hiddenUsers } } }] : []),
+    ...(allHiddenTrips.length ? [{ tripTimelineStop: { tripId: { in: allHiddenTrips } } }] : []),
+  ] }, select: { id: true } }) : [];
   return { AND: [
+    { OR: [{ guideAssignmentId: null }, { guideAssignmentId: { notIn: hiddenAssignments.map(row => row.id) } }] },
     { OR: [{ tripId: null }, { tripId: { notIn: allHiddenTrips } }] },
     { OR: [{ joinRequestId: null }, { joinRequestId: { notIn: hiddenRequestIds } }] },
     { OR: [{ bookingId: null }, { bookingId: { notIn: hiddenGuideBookingIds } }] },

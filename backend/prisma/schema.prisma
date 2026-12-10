@@ -402,6 +402,8 @@ enum SosAudienceMode {
 }
 
 model GuideProfile {
+  archivedAt DateTime?
+  expertisePlaceIds String[] @default([])
   reviewOnly Boolean @default(false)
   id              String             @id @default(uuid())
   userId          String             @unique
@@ -431,6 +433,7 @@ model GuideProfile {
   reels                   GuideReel[]
   timelineStopAssignments TripTimelineStopGuide[]
   serviceZones            GuideServiceZone[]
+  @@index([archivedAt])
 }
 
 // Private applicant documents are never stored as publicly accessible URLs.
@@ -512,6 +515,7 @@ model GuideReel {
 }
 
 model Trip {
+  archivedAt DateTime?
   payoutUpiId String?
   id             String         @id @default(uuid())
   creatorId      String
@@ -570,6 +574,7 @@ model Trip {
   organizerAgreement TripOrganizerAgreement?
 
   @@index([creatorId])
+  @@index([archivedAt])
   @@index([createdAt])
   // Serves the bounding-box prefilter GET /trips/nearby runs before the
   // exact haversine pass.
@@ -886,6 +891,7 @@ model TripItineraryDay {
 // with invented ones (docs/REMEDIATION.md §0.2 rule 4); the map reports how
 // many stops it could not plot instead of drawing them somewhere wrong.
 model TripTimelineStop {
+  placeId String?
   id                 String       @id @default(uuid())
   tripId             String
   trip               Trip         @relation(fields: [tripId], references: [id], onDelete: Cascade)
@@ -922,7 +928,21 @@ model TripTimelineStop {
 // is no guide-facing availability console in this app, so a guide cannot
 // self-assign to a stop — only the trip's organizer, who already owns the
 // Timeline tab, can.
+enum GuideAssignmentStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  CANCELLED
+  NEEDS_REVIEW
+}
+
 model TripTimelineStopGuide {
+  status GuideAssignmentStatus @default(NEEDS_REVIEW)
+  revision String @default(uuid())
+  offeredAmount Decimal @default(0) @db.Decimal(12, 2)
+  contextHash String @default("")
+  decisionAt DateTime?
+  updatedAt DateTime @updatedAt
   id                 String           @id @default(uuid())
   tripTimelineStopId String
   tripTimelineStop   TripTimelineStop @relation(fields: [tripTimelineStopId], references: [id], onDelete: Cascade)
@@ -933,6 +953,7 @@ model TripTimelineStopGuide {
 
   @@unique([tripTimelineStopId, guideProfileId])
   @@index([guideProfileId])
+  @@index([guideProfileId, status])
 }
 
 // A packing/prep item the organizer put on the trip's checklist, so someone
@@ -1416,6 +1437,8 @@ model MapPin {
 }
 
 model Notification {
+  guideAssignmentId String?
+  @@index([guideAssignmentId])
   subjectUserId String?
   subject User? @relation("NotificationSubject", fields: [subjectUserId], references: [id], onDelete: Cascade)
   id            String                @id @default(uuid())
@@ -1868,6 +1891,7 @@ model ContentAcceptance {
   acceptedAt DateTime @default(now())
 }
 model UserSafetyStatus {
+  sessionVersion Int @default(0)
   userId String @id
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   suspended Boolean @default(false)

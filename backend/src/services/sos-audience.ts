@@ -2,6 +2,7 @@ import prisma from './db';
 import { haversineKm } from '../lib/india-city-coords';
 import { boundingBox } from '../lib/trip-coordinates';
 import { logger } from '../lib/logger';
+import { revalidateTripAssignments } from './guide-engagements';
 
 /**
  * Who sees a given user's SOS alert.
@@ -143,6 +144,7 @@ export async function resolveSosAudience(
   const chatRooms: SosAudience['chatRooms'] = [];
 
   if (tripIds.length > 0) {
+    await prisma.$transaction(async tx => { for (const tripId of [...tripIds].sort()) await revalidateTripAssignments(tx, tripId); });
     const [fellowMembers, trips, checkpointGuides] = await Promise.all([
       prisma.tripMember.findMany({ where: { tripId: { in: tripIds } }, select: { userId: true } }),
       prisma.trip.findMany({
@@ -150,7 +152,7 @@ export async function resolveSosAudience(
         select: { id: true, name: true, creatorId: true, chatRoom: { select: { id: true } } },
       }),
       prisma.tripTimelineStopGuide.findMany({
-        where: { tripTimelineStop: { tripId: { in: tripIds } } },
+        where: { status: 'ACCEPTED', tripTimelineStop: { tripId: { in: tripIds } } },
         select: { guideProfile: { select: { userId: true } } },
       }),
     ]);

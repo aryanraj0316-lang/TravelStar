@@ -15,8 +15,10 @@ import { invalidateTrendingDestinations } from './destinations';
 import { DEMO_COMPONENTS, DEMO_COMPONENT_LABELS, DEMO_ENTITY_TYPES, type DemoEntityType } from '../../services/demo-visibility';
 import { assertDemoMediaPrivate } from '../../services/media-access';
 import { decryptGuideIdentity } from '../../services/guide-identity';
+import adminDeletionRoutes from './admin-deletion';
 
 const router = Router();
+router.use('/admin/delete', adminDeletionRoutes);
 
 const demoEntityTypeSchema = z.enum(DEMO_ENTITY_TYPES);
 const demoUserSearchSchema = z.object({ search: z.string().trim().max(120).default('') });
@@ -462,7 +464,7 @@ router.get('/admin/directory', async (req, res) => {
       where: search ? { OR: [{ id: search }, { user: userSearch }] } : {},
       select: {
         id: true, userId: true, user: { select: person }, licenseNumber: true,
-        identitySubmittedAt: true, licenseReviewStatus: true, verifiedStatus: true, experienceYears: true, expertisePlaces: true, languagesSpoken: true,
+        archivedAt: true, identitySubmittedAt: true, licenseReviewStatus: true, verifiedStatus: true, experienceYears: true, expertisePlaces: true, languagesSpoken: true,
         hourlyRate: true, dailyRate: true, availability: true, rating: true, createdAt: true, updatedAt: true,
         packages: true, serviceZones: true, _count: { select: { bookings: true, reviews: true, quotes: true } },
       },
@@ -481,7 +483,7 @@ router.get('/admin/directory', async (req, res) => {
     },
     select: {
       ...person, role: true, verificationStatus: true, createdAt: true, updatedAt: true,
-      organizerUpiId: true, profile: true,
+      organizerUpiId: true, profile: true, safetyStatus: true,
       guideProfile: { select: { id: true, verifiedStatus: true } },
       createdTrips: { select: { id: true, name: true, status: true, startDate: true }, take: 25, orderBy: { startDate: 'desc' } },
       tripMemberships: { select: { tripId: true, role: true, trip: { select: { name: true } } },

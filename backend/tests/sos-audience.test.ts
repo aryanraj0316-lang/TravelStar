@@ -205,6 +205,9 @@ describe('SOS', () => {
       .set('Authorization', `Bearer ${organizer.token}`)
       .send({ guideProfileId: guideProfile.body.data.id });
     expect(assigned.status).toBe(201);
+    expect(assigned.body.data.status).toBe('PENDING');
+    const accepted = await request(app).post(`/api/v1/guides/assignments/${assigned.body.data.id}/decision`).set('Authorization', `Bearer ${guideAccount.token}`).send({ revision: assigned.body.data.revision, decision: 'ACCEPTED' });
+    expect(accepted.status).toBe(200);
 
     const audience = await resolveSosAudience(traveller.userId);
 

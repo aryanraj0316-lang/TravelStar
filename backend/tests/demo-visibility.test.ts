@@ -1,3 +1,4 @@
+jest.mock('../src/services/entity-lifecycle', () => ({ archivedEntityIds: jest.fn().mockResolvedValue([]), canReadArchivedEntity: jest.fn().mockResolvedValue(true) }));
 jest.mock('../src/services/db', () => ({
   __esModule: true,
   default: {
@@ -12,6 +13,7 @@ jest.mock('../src/services/db', () => ({
     chatRoom: { findMany: jest.fn() },
     user: { findUnique: jest.fn() },
     notification: { findUnique: jest.fn() },
+    tripTimelineStopGuide: { findMany: jest.fn().mockResolvedValue([]) },
   },
 }));
 
@@ -30,6 +32,7 @@ const db = prisma as unknown as {
   chatRoom: { findMany: jest.Mock };
   user: { findUnique: jest.Mock };
   notification: { findUnique: jest.Mock };
+  tripTimelineStopGuide: { findMany: jest.Mock };
 };
 
 beforeEach(() => {
@@ -47,6 +50,7 @@ beforeEach(() => {
   db.chatRoom.findMany.mockResolvedValue([]);
   db.user.findUnique.mockResolvedValue({ role: 'TOURIST' });
   db.notification.findUnique.mockResolvedValue(null);
+  db.tripTimelineStopGuide.findMany.mockResolvedValue([]);
 });
 
 it('leaves existing records public when no Demo Mode registry row exists', async () => {

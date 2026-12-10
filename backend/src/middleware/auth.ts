@@ -169,7 +169,17 @@ export const authenticateJWT = (
       role: decoded.role,
       email: decoded.email,
     };
-    prisma.user.findUnique({ where: { id: req.user.id }, select: { id: true } }).then(user => {
+    prisma.user.findUnique({ where: { id: req.user.id }, select: { id: true, safetyStatus: { select: { suspended: true, sessionVersion: true } } } }).then(user => {
+      if (user?.safetyStatus?.suspended) {
+        delete req.user;
+        if (isPublic) return next();
+        return res.status(403).json({ ok: false, error: { code: 'ACCOUNT_SUSPENDED', message: 'Your account is suspended. Contact support to appeal.' } });
+      }
+      if (user && (decoded.sessionVersion ?? 0) !== (user.safetyStatus?.sessionVersion ?? 0)) {
+        delete req.user;
+        if (isPublic) return next();
+        return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'This session was revoked. Sign in again.' } });
+      }
       if (user) return next();
       delete req.user;
       if (isPublic) return next();

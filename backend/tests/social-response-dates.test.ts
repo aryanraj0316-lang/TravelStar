@@ -13,6 +13,8 @@ jest.mock('../src/services/db', () => ({ __esModule: true, default: {
   userSafetyStatus: { findMany: jest.fn().mockResolvedValue([]) },
   travelStory: { findMany: jest.fn() },
   guideReel: { findMany: jest.fn().mockResolvedValue([]) },
+  trip: { findMany: jest.fn().mockResolvedValue([]) },
+  guideProfile: { findMany: jest.fn().mockResolvedValue([]) },
 } }));
 
 test('another phone receives a fresh story with a usable expiry timestamp through safety middleware', async () => {
