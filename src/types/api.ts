@@ -583,6 +583,7 @@ export type UploadImageContentType = 'image/jpeg' | 'image/png' | 'image/webp';
 export type VerificationStatus = 'PENDING' | 'VERIFIED' | 'REJECTED';
 
 export interface GuideProfile {
+  identitySubmittedAt: string | null;
   id: string;
   userId: string;
   licenseNumber: string | null;
@@ -598,6 +599,26 @@ export interface GuideProfile {
   /** Null until a real review exists — it used to default to 5.0. */
   rating: number | null;
   createdAt: IsoDateTime;
+}
+
+export interface GuideIdentityInput {
+  documentType: 'AADHAAR' | 'PASSPORT' | 'DRIVING_LICENSE' | 'VOTER_ID';
+  documentNumber: string;
+  aadhaarMasked?: boolean;
+  document: { contentType: 'image/jpeg' | 'image/png'; base64: string };
+  portrait: { contentType: 'image/jpeg' | 'image/png'; base64: string };
+  consent: true;
+  consentVersion: 'guide-identity-2026-12-10';
+}
+export interface AdminGuideIdentity {
+  revision: string;
+  documentType: GuideIdentityInput['documentType'];
+  numberLastFour: string;
+  submittedAt: string;
+  consentedAt: string;
+  purgeAfter: string;
+  reviewedAt: string | null;
+  images: { document: string; portrait: string } | null;
 }
 
 export interface GuideEarnings {

@@ -1,3 +1,4 @@
+import { guideIdentityFixture } from './guide-identity-fixture';
 import request from 'supertest';
 import app from '../src/app';
 import prisma from '../src/services/db';
@@ -60,6 +61,7 @@ describe('guide onboarding', () => {
       .post('/api/v1/guides/profile')
       .set(auth(guideToken))
       .send({
+        identity: guideIdentityFixture(),
         licenseNumber: `GID-${runId}`,
         experienceYears: 3,
         expertisePlaces: ['Leh', 'Manali'],
@@ -77,6 +79,7 @@ describe('guide onboarding', () => {
       .post('/api/v1/guides/profile')
       .set(auth(guideToken))
       .send({
+        identity: guideIdentityFixture(),
         licenseNumber: `GID-${runId}-dup`,
         experienceYears: 1,
         expertisePlaces: ['Goa'],
@@ -94,6 +97,7 @@ describe('guide onboarding', () => {
       .post('/api/v1/guides/profile')
       .set(auth(token))
       .send({
+        identity: guideIdentityFixture(),
         licenseNumber: `GID-${runId}-file`,
         licensePhotoUrl: 'file:///data/user/0/com.travelstar.app/cache/licence.jpg',
         experienceYears: 1,
@@ -115,7 +119,7 @@ describe('guide dashboard reads', () => {
     expect(publicList.body.data.some((row: { id: string }) => row.id === guideProfileId)).toBe(false);
     await prisma.guideProfile.update({ where: { id: guideProfileId }, data: { licenseReviewStatus: 'APPROVED' } });
     expect((await request(app).get(`/api/v1/guides/${guideProfileId}/earnings`).set(auth(guideToken))).status).toBe(403);
-    await prisma.guideProfile.update({ where: { id: guideProfileId }, data: { verifiedStatus: 'VERIFIED' } });
+    await prisma.guideProfile.update({ where: { id: guideProfileId }, data: { identitySubmittedAt: new Date(), verifiedStatus: 'VERIFIED' } });
   });
   it('serves every panel the screen fetches on mount', async () => {
     for (const path of ['earnings', 'packages', 'reels', 'live-status', 'leads']) {

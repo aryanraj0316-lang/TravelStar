@@ -1,3 +1,4 @@
+import { guideIdentityFixture } from './guide-identity-fixture';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
@@ -72,6 +73,7 @@ async function makeGuide(name: string) {
     .post('/api/v1/guides/profile')
     .set(auth(u.token))
     .send({
+        identity: guideIdentityFixture(),
       licenseNumber: `LIC-ACT-${next()}`,
       experienceYears: 5,
       expertisePlaces: ['Rishikesh'],
@@ -82,7 +84,7 @@ async function makeGuide(name: string) {
     });
   expect(res.status).toBeLessThan(300);
   guideProfileIds.push(res.body.data.id);
-  await prisma.guideProfile.update({ where: { id: res.body.data.id }, data: { verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
+  await prisma.guideProfile.update({ where: { id: res.body.data.id }, data: { identitySubmittedAt: new Date(), verifiedStatus: 'VERIFIED', licenseReviewStatus: 'APPROVED' } });
   return { ...u, guideProfileId: res.body.data.id as string };
 }
 

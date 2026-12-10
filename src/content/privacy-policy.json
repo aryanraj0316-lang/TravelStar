@@ -1,6 +1,6 @@
 {
-  "version": "2026-11-07",
-  "updated": "7 November 2026",
+  "version": "2026-12-10",
+  "updated": "10 December 2026",
   "email": "1bharatgo@gmail.com",
   "sections": [
     {
@@ -12,6 +12,11 @@
       "id": "account",
       "title": "2. Account, profile and activity information",
       "body": "Account registration collects your name, email address, mobile number and password. Passwords are stored as hashes. Optional profile information includes photographs, biography, age, gender, city or state, languages, interests and travel preferences. Guides can supply professional details, licence numbers, rates, availability and service descriptions.\n\nWe process trips, destinations, itineraries, seat requests, attendance, guide bookings, saved destinations, likes, follows, reviews, expenses, posts, stories, videos and comments that you create or use. We also store enquiries, chat messages, attachments, delivery/read receipts and online-presence information. Story views and likes are associated with accounts; a story author can see viewer and liker information. These interactions are not anonymous analytics."
+    },
+    {
+      "id": "guide-identity",
+      "title": "Guide identity documents and manual review",
+      "body": "Guide applicants must provide a government-ID image, ID details, a separate recent portrait, and specific consent before guide approval. A professional guide licence is optional. Aadhaar applicants must use a masked document image and enter only the last four digits; full Aadhaar numbers must not be submitted. Passport, driving licence and voter ID are alternative document types. This is manual review by Yatrenzo administrators, not UIDAI authentication or an automated biometric check.\n\nIdentity documents and portraits are encrypted in a separate private database record and are not public profile photographs or publicly hosted media. Only the applicant and authorized owner administrators can retrieve them. Administrative document views and approval decisions are audited without document contents in the audit log. Replacing documents resets guide approval and requires a new review.\n\nAccess to unreviewed images expires 90 days after submission. Access to approved images expires 30 days after approval. An hourly cleanup while the server is running removes the expired encrypted image payload; document type, last four characters, consent and review metadata remain while needed for the guide account. Account deletion removes the associated guide identity record from active databases. Encrypted backups follow the separate backup retention process; copies an authorized recipient already downloaded cannot be revoked. Contact support for access, replacement, withdrawal or deletion requests."
     },
     {
       "id": "travellers",

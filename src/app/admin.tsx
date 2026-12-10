@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ScreenEmpty, ScreenError, ScreenLoading } from '@/components/ui/ScreenState';
 import { errorToastMessage, toast, useConfirm } from '@/lib/feedback';
 import { TrendingDestinationsEditor } from '@/components/admin/TrendingDestinationsEditor';
+import { GuideIdentityReview } from '@/components/admin/GuideIdentityReview';
 import { formatINR } from '@/lib/money';
 import { ApiError, apiService, type DemoEntityType, type DemoUserOption, type PaymentAdminFilter, type PaymentAdminRow } from '@/services/api';
 
@@ -154,6 +155,7 @@ function GuideReviewActions({ token, row, refresh }: {
   refresh: () => Promise<unknown>;
 }) {
   const confirm = useConfirm();
+  const [reviewedIdentity, setReviewedIdentity] = useState<string | null>(null);
   const hasLicense = typeof row.fields.licenseNumber === 'string' && row.fields.licenseNumber.length > 0;
   const licenseStatus = String(row.fields.licenseReviewStatus ?? (hasLicense ? 'PENDING' : 'NOT_PROVIDED'));
   const guideStatus = String(row.fields.verifiedStatus ?? 'PENDING');
@@ -163,15 +165,16 @@ function GuideReviewActions({ token, row, refresh }: {
     onError: (error) => toast(errorToastMessage(error, 'Could not approve this licence.'), 'error'),
   });
   const approveGuide = useMutation({
-    mutationFn: () => apiService.approveAdminGuide(token, row.id),
+    mutationFn: () => apiService.approveAdminGuide(token, row.id, reviewedIdentity!),
     onSuccess: async () => { toast('Guide approved. Guide portal access and bookings are enabled.', 'success'); await refresh(); },
     onError: (error) => toast(errorToastMessage(error, 'Could not approve this guide.'), 'error'),
   });
-  const canApproveGuide = guideStatus === 'PENDING' && (!hasLicense || licenseStatus === 'APPROVED');
+  const canApproveGuide = guideStatus === 'PENDING' && Boolean(reviewedIdentity) && (!hasLicense || licenseStatus === 'APPROVED');
 
   return (
     <View style={styles.guideReview}>
       <Text style={styles.heading}>Verification and access</Text>
+      <GuideIdentityReview key={`${row.id}:${token.slice(-16)}`} token={token} guideId={row.id} onReviewed={setReviewedIdentity} onRejected={refresh} />
       {hasLicense ? (
         <View style={styles.guideReviewFact}>
           <Text style={styles.label}>Licence number · verify with the issuing authority</Text>
@@ -189,7 +192,7 @@ function GuideReviewActions({ token, row, refresh }: {
       <View style={styles.guideReviewFact}>
         <Text style={styles.label}>Guide access status</Text>
         <Text style={[styles.statusPill, guideStatus === 'VERIFIED' ? styles.guideApproved : guideStatus === 'REJECTED' ? styles.guideRejected : styles.guidePending]}>
-          {guideStatus === 'VERIFIED' ? 'Approved · access enabled' : guideStatus === 'REJECTED' ? 'Rejected · access blocked' : 'Pending · access blocked'}
+          {guideStatus === 'VERIFIED' && row.fields.identitySubmittedAt ? 'Approved · access enabled' : guideStatus === 'REJECTED' ? 'Rejected · access blocked' : guideStatus === 'VERIFIED' ? 'Identity documents required · access blocked' : 'Pending · access blocked'}
         </Text>
       </View>
       <Text style={styles.label}>

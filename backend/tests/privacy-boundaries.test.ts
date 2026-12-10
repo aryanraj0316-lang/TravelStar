@@ -284,7 +284,7 @@ test('location sharing and Stop Live remove positions and block stale or concurr
   const viewer = await account('viewer');
   await prisma.user.update({ where: { id: guide.id }, data: { role: 'GUIDE' } });
   const profile = await prisma.guideProfile.create({
-    data: {
+    data: { identitySubmittedAt: new Date(),
       userId: guide.id,
       licenseNumber: randomUUID(),
       verifiedStatus: 'VERIFIED',

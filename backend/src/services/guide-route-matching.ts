@@ -146,6 +146,7 @@ export async function findGuidesForRoute(
 
   const zones = await prisma.guideServiceZone.findMany({
     where: {
+      guide: { verifiedStatus: 'VERIFIED', identitySubmittedAt: { not: null }, OR: [{ licenseNumber: null }, { licenseReviewStatus: 'APPROVED' }] },
       latitude: { gte: box.minLat, lte: box.maxLat },
       longitude: { gte: box.minLng, lte: box.maxLng },
     },

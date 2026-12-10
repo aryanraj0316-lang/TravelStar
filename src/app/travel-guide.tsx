@@ -40,6 +40,7 @@ import { formatDate, formatDateShort } from '@/lib/datetime';
 import { formatINR } from '@/lib/money';
 import { getCurrentDeviceLocation } from '@/lib/device-location';
 import * as ImagePicker from 'expo-image-picker';
+import { GuideIdentityForm, emptyGuideIdentity, identitySubmission } from '@/components/guide/GuideIdentityForm';
 import ArrowLeft from 'lucide-react-native/icons/arrow-left';
 import Search from 'lucide-react-native/icons/search';
 import MapPin from 'lucide-react-native/icons/map-pin';
@@ -155,6 +156,13 @@ interface WeatherData {
 }
 
 export default function TravelGuideScreen() {
+  const { isLoggedIn, profile } = useApp();
+  // Remount on account changes so selected ID images and pending responses
+  // cannot survive into another person's guide application.
+  return <TravelGuideWorkspace key={isLoggedIn ? `account:${profile.id}` : 'guest'} />;
+}
+
+function TravelGuideWorkspace() {
   const identityRevision = useIdentityRevision();
   const { t } = useTranslation();
   const router = useRouter();
@@ -176,10 +184,11 @@ export default function TravelGuideScreen() {
   // full dashboard (with fabricated stats standing in for the missing
   // data) in every case, including for a brand-new user who has never
   // applied to be a guide at all and has no way to do so from this screen.
-  const [guideStatus, setGuideStatus] = useState<'loading' | 'notSignedIn' | 'notApplied' | 'pendingReview' | 'rejected' | 'ready' | 'error'>(
+  const [guideStatus, setGuideStatus] = useState<'loading' | 'notSignedIn' | 'notApplied' | 'identityRequired' | 'pendingReview' | 'rejected' | 'ready' | 'error'>(
     'loading',
   );
   const [applying, setApplying] = useState(false);
+  const [identityDraft, setIdentityDraft] = useState(emptyGuideIdentity);
   const [applyLicenseNumber, setApplyLicenseNumber] = useState('');
   const [applyExperienceYears, setApplyExperienceYears] = useState('');
   const [applyExpertisePlaces, setApplyExpertisePlaces] = useState('');
@@ -241,6 +250,7 @@ export default function TravelGuideScreen() {
         return;
       }
       setGuideProfile(guide);
+      if (!guide.identitySubmittedAt) { setGuideStatus('identityRequired'); return; }
       if (guide.verifiedStatus !== 'VERIFIED') {
         setGuideStatus(guide.verifiedStatus === 'REJECTED' ? 'rejected' : 'pendingReview');
         return;
@@ -289,6 +299,7 @@ export default function TravelGuideScreen() {
     setApplying(true);
     try {
       const guide = await apiService.applyGuideProfile({
+        identity: identitySubmission(identityDraft),
         ...(applyLicenseNumber.trim() ? { licenseNumber: applyLicenseNumber.trim() } : {}),
         experienceYears,
         expertisePlaces,
@@ -298,6 +309,7 @@ export default function TravelGuideScreen() {
       });
       if (!guide) throw new Error('No guide profile returned.');
       setGuideProfile(guide);
+      setIdentityDraft(emptyGuideIdentity());
       setGuideStatus('pendingReview');
       toast(t('travelGuide.applySubmitted'), 'success');
     } catch (e) {
@@ -305,6 +317,19 @@ export default function TravelGuideScreen() {
     } finally {
       setApplying(false);
     }
+  };
+
+  const handleSubmitIdentity = async () => {
+    setApplying(true);
+    try {
+      const guide = await apiService.submitGuideIdentity(identitySubmission(identityDraft));
+      if (!guide) throw new Error('Submission could not be saved.');
+      setIdentityDraft(emptyGuideIdentity());
+      setGuideProfile(guide);
+      setGuideStatus('pendingReview');
+      toast('Documents submitted for admin review.', 'success');
+    } catch (error) { toast(errorToastMessage(error, 'Could not submit your identity documents.'), 'error'); }
+    finally { setApplying(false); }
   };
 
   const fetchBookings = async () => {
@@ -1136,6 +1161,7 @@ export default function TravelGuideScreen() {
               keyboardType="numeric"
             />
 
+            <GuideIdentityForm value={identityDraft} onChange={setIdentityDraft} disabled={applying} />
             <Button
               label={t('travelGuide.applySubmit')}
               onPress={() => void handleApplyToBeGuide()}
@@ -1147,7 +1173,17 @@ export default function TravelGuideScreen() {
         </ScrollView>
       )}
 
+      {guideStatus === 'identityRequired' && guideProfile && <ScrollView contentContainerStyle={styles.applyScrollContent}>
+        <View style={styles.applyCard}>
+          <Text style={styles.applyTitle}>Complete your guide identity documents</Text>
+          <Text style={styles.applyBody}>A government ID and recent portrait are required for admin approval. Submitting replacement documents starts a new guide review.</Text>
+          <GuideIdentityForm value={identityDraft} onChange={setIdentityDraft} disabled={applying} />
+          <Button label="Submit documents for review" onPress={() => void handleSubmitIdentity()} loading={applying} fullWidth />
+        </View>
+      </ScrollView>}
+
       {guideStatus === 'pendingReview' && guideProfile && (
+        <View style={{ flex: 1 }}>
         <ScreenEmpty
           title={t('travelGuide.pendingReviewTitle')}
           message={guideProfile.licenseNumber && guideProfile.licenseReviewStatus !== 'APPROVED'
@@ -1156,10 +1192,12 @@ export default function TravelGuideScreen() {
           actionLabel={t('travelGuide.checkReviewStatus')}
           onAction={() => void loadGuideProfile()}
         />
+        <Button label="Replace identity documents" onPress={() => { setIdentityDraft(emptyGuideIdentity()); setGuideStatus('identityRequired'); }} />
+        </View>
       )}
 
       {guideStatus === 'rejected' && (
-        <ScreenEmpty title={t('travelGuide.guideReviewRejectedTitle')} message={t('travelGuide.guideReviewRejectedMessage')} />
+        <View style={{ flex: 1 }}><ScreenEmpty title={t('travelGuide.guideReviewRejectedTitle')} message={t('travelGuide.guideReviewRejectedMessage')} /><Button label="Submit replacement identity documents" onPress={() => { setIdentityDraft(emptyGuideIdentity()); setGuideStatus('identityRequired'); }} /></View>
       )}
 
       {guideStatus === 'ready' && (
