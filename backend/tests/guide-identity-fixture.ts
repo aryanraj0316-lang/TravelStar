@@ -3,7 +3,7 @@ import type { GuideIdentityInput } from '../src/services/guide-identity';
 export function guideIdentityFixture(): GuideIdentityInput {
   return {
     documentType: 'AADHAAR',
-    documentNumber: '1234',
+    documentNumber: '999900001234',
     aadhaarMasked: true,
     document: {
       contentType: 'image/png',
@@ -14,6 +14,6 @@ export function guideIdentityFixture(): GuideIdentityInput {
       base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     },
     consent: true,
-    consentVersion: 'guide-identity-2026-12-10',
+    consentVersion: 'guide-identity-full-number-2026-12-10',
   };
 }

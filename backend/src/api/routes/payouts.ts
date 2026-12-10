@@ -700,14 +700,16 @@ router.get('/admin/guides/:guideId/identity', async (req, res) => {
   const identity = await prisma.guideIdentityVerification.findUnique({ where: { guideProfileId: req.params.guideId! }, include: { guideProfile: { select: { userId: true } } } });
   if (!identity) return res.json({ ok: true, data: null });
   let images: { document: string; portrait: string } | null = null;
+  let documentNumber: string | null = null;
   if (identity.payloadEncrypted && identity.purgeAfter > new Date()) {
     try {
       const payload = decryptGuideIdentity(identity.payloadEncrypted, identity.guideProfile.userId);
+      documentNumber = payload.documentType === 'AADHAAR' && payload.documentNumber.length === 4 ? null : payload.documentNumber;
       images = { document: `data:${payload.document.contentType};base64,${payload.document.base64}`, portrait: `data:${payload.portrait.contentType};base64,${payload.portrait.base64}` };
     } catch { return fail(res, 503, 'IDENTITY_DOCUMENTS_UNAVAILABLE', 'Documents could not be decrypted. Do not approve this application.'); }
   }
   await prisma.portalAdminLog.create({ data: { adminId: requireUserId(req), action: `GUIDE_IDENTITY_VIEWED:${req.params.guideId}` } });
-  return res.json({ ok: true, data: { revision: identity.revision, documentType: identity.documentType, numberLastFour: identity.numberLastFour, submittedAt: identity.submittedAt, consentedAt: identity.consentedAt, purgeAfter: identity.purgeAfter, reviewedAt: identity.reviewedAt, images } });
+  return res.json({ ok: true, data: { revision: identity.revision, documentType: identity.documentType, numberLastFour: identity.numberLastFour, documentNumber, submittedAt: identity.submittedAt, consentedAt: identity.consentedAt, purgeAfter: identity.purgeAfter, reviewedAt: identity.reviewedAt, images } });
 });
 
 

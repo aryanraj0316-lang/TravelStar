@@ -88,8 +88,8 @@ export function GuideIdentityReview({
     <View style={s.panel}>
       <Text style={s.heading}>Private identity review</Text>
       <Text style={s.body}>
-        Check the ID name, masked number and recent portrait. This is a manual review, not government authentication or
-        automated face verification.
+        Check the ID name, privately submitted number and recent portrait. This is a manual review, not government
+        authentication or automated face verification.
       </Text>
       <Pressable accessibilityRole="button" onPress={() => void load()} style={s.button}>
         <Text style={s.action}>Open ID document and portrait</Text>
@@ -115,6 +115,11 @@ export function GuideIdentityReview({
                 <>
                   <Text style={s.body}>
                     {identity.documentType.replace(/_/g, ' ')} · ending {identity.numberLastFour}
+                  </Text>
+                  <Text style={s.body}>
+                    {identity.documentNumber
+                      ? `Full ID number: ${identity.documentNumber}`
+                      : 'Full number unavailable (legacy submission or expired documents).'}
                   </Text>
                   <Text style={s.body}>
                     Submitted {new Date(identity.submittedAt).toLocaleString()} · consent recorded

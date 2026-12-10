@@ -611,9 +611,11 @@ export interface GuideIdentityInput {
   document: { contentType: 'image/jpeg' | 'image/png'; base64: string };
   portrait: { contentType: 'image/jpeg' | 'image/png'; base64: string };
   consent: true;
-  consentVersion: 'guide-identity-2026-12-10';
+  consentVersion: 'guide-identity-full-number-2026-12-10';
 }
 export interface AdminGuideIdentity {
+  /** Private review endpoint only; null for expired or legacy Aadhaar submissions. */
+  documentNumber: string | null;
   revision: string;
   documentType: GuideIdentityInput['documentType'];
   numberLastFour: string;

@@ -92,7 +92,8 @@ test('rejects incomplete or unsafe applications through direct API calls and pre
     { ...input, portrait: undefined },
     { ...input, consent: false },
     { ...input, aadhaarMasked: false },
-    { ...input, documentNumber: '123456789012' },
+    { ...input, documentNumber: '1234' },
+    { ...input, documentNumber: '12345678901' },
     { ...input, document: { url: 'https://public.invalid/id.png' } },
   ]) {
     const r = await request(app)
@@ -111,6 +112,10 @@ test('rejects incomplete or unsafe applications through direct API calls and pre
   expect(JSON.stringify(guide)).not.toContain(input.document.base64);
   const record = await prisma.guideIdentityVerification.findUniqueOrThrow({ where: { guideProfileId: guide.id } });
   expect(record.payloadEncrypted).not.toContain(input.document.base64);
+  expect(record.payloadEncrypted).not.toContain(input.documentNumber);
+  expect(record.numberLastFour).toBe('1234');
+  expect(JSON.stringify(guide)).not.toContain(input.documentNumber);
+  expect(decryptGuideIdentity(record.payloadEncrypted!, owner.id).documentNumber).toBe(input.documentNumber);
   expect(decryptGuideIdentity(record.payloadEncrypted!, owner.id).portrait).toEqual(input.portrait);
   expect(
     (await request(app).post(approvalPath(guide.id)).set(auth(owner.token)).send({ decision: 'APPROVED' })).status,
@@ -140,10 +145,12 @@ test('keeps documents private, requires exact reviewed revisions, and revokes ap
   const own = await request(app).get('/api/v1/guides/identity').set(auth(owner.token));
   expect(own.status).toBe(200);
   expect(own.headers['cache-control']).toContain('no-store');
+  expect(own.body.data.documentNumber).toBe(guideIdentityFixture().documentNumber);
   expect(own.body.data.images.document).toMatch(/^data:image\/png;base64,/);
   const review = await request(app).get(identityPath(guide.id)).set(auth(admin));
   expect(review.status).toBe(200);
   expect(review.headers['cache-control']).toContain('no-store');
+  expect(review.body.data.documentNumber).toBe(guideIdentityFixture().documentNumber);
   const revision = review.body.data.revision;
   const before = await request(app).get('/api/v1/guides?limit=50');
   expect(before.body.data.some((g: { id: string }) => g.id === guide.id)).toBe(false);
@@ -163,12 +170,14 @@ test('keeps documents private, requires exact reviewed revisions, and revokes ap
   const after = await request(app).get('/api/v1/guides?limit=50');
   expect(after.body.data.some((g: { id: string }) => g.id === guide.id)).toBe(true);
   expect(JSON.stringify(after.body)).not.toContain(guideIdentityFixture().document.base64);
+  expect(JSON.stringify(after.body)).not.toContain(guideIdentityFixture().documentNumber);
   const directory = await request(app)
     .get('/api/v1/payouts/admin/directory')
     .query({ section: 'guides', search: guide.id })
     .set(auth(admin));
   expect(directory.status).toBe(200);
   expect(JSON.stringify(directory.body)).not.toContain('payloadEncrypted');
+  expect(JSON.stringify(directory.body)).not.toContain(guideIdentityFixture().documentNumber);
   expect(JSON.stringify(directory.body)).not.toContain(guideIdentityFixture().portrait.base64);
   expect(
     (await request(app).put('/api/v1/guides/identity').set(auth(outsider.token)).send(guideIdentityFixture())).status,
@@ -276,7 +285,11 @@ test('rejects and removes unsafe documents, expires retained bytes and cascades 
     where: { guideProfileId: guide.id },
     data: { purgeAfter: new Date(Date.now() - 1000) },
   });
-  expect((await request(app).get(identityPath(guide.id)).set(auth(admin))).body.data.images).toBeNull();
+  const expired = await request(app).get(identityPath(guide.id)).set(auth(admin));
+  expect(expired.body.data.images).toBeNull();
+  expect(expired.body.data.documentNumber).toBeNull();
+  const expiredOwn = await request(app).get('/api/v1/guides/identity').set(auth(owner.token));
+  expect(expiredOwn.body.data.documentNumber).toBeNull();
   await purgeExpiredGuideIdentity();
   expect(
     (await prisma.guideIdentityVerification.findUniqueOrThrow({ where: { guideProfileId: guide.id } }))

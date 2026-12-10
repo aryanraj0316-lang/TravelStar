@@ -4,7 +4,7 @@ New guide applications require a government-ID image, a separate recent
 portrait, ID details and explicit consent. The professional guide licence
 remains optional; a supplied licence still needs independent approval.
 
-Aadhaar applications accept only the last four digits and require an applicant
+New Aadhaar applications require the full 12-digit number and an applicant
 confirmation that the first eight digits are masked in the uploaded image.
 Passport, driving licence and voter ID are alternatives. Image masking, document
 authenticity and the portrait/ID correspondence require manual admin review.
@@ -17,7 +17,11 @@ Documents are AES-256-GCM encrypted with random nonces and an applicant-bound
 key in `GuideIdentityVerification`. No public upload URLs or object-store
 links are used. The ordinary GuideProfile record contains only a submission
 timestamp; document bytes and full non-Aadhaar ID numbers are never returned by
-public listing or profile endpoints. Full Aadhaar numbers are rejected.
+public listing or profile endpoints. Full numbers are stored only inside the encrypted payload and returned only by
+the applicant or authorized admin private no-store identity endpoints. They expire
+and are purged with the encrypted images. Lists retain only the last four digits.
+Legacy last-four-only submissions remain readable without changing approval;
+new submissions require the updated explicit full-number consent.
 
 Set a stable server-only `GUIDE_IDENTITY_ENCRYPTION_KEY` (at least 32 characters)
 before accepting production documents. The service falls back to the existing

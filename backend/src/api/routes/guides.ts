@@ -293,7 +293,7 @@ router.post('/profile', async (req, res) => {
         error: {
           code: 'VALIDATION_FAILED',
           message: parsed.error.issues.some(issue => issue.path[0] === 'identity')
-            ? 'Add a government ID image, ID details, a separate portrait and consent. For Aadhaar, use a masked image and only its last four digits. Update the app if these fields are missing.'
+            ? 'Add a government ID image, ID details, a separate portrait and consent. For Aadhaar, enter the full 12-digit number and use a masked image. Update the app if these fields are missing.'
             : 'Please check the guide application details.',
           details: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
         },
@@ -354,19 +354,21 @@ router.get('/identity', async (req, res) => {
   const identity = await prisma.guideIdentityVerification.findFirst({ where: { guideProfile: { userId: ownerId } } });
   if (!identity) return res.json({ ok: true, data: null });
   let images: { document: string; portrait: string } | null = null;
+  let documentNumber: string | null = null;
   if (identity.payloadEncrypted && identity.purgeAfter > new Date()) {
     try {
       const payload = decryptGuideIdentity(identity.payloadEncrypted, ownerId);
+      documentNumber = payload.documentType === 'AADHAAR' && payload.documentNumber.length === 4 ? null : payload.documentNumber;
       images = { document: `data:${payload.document.contentType};base64,${payload.document.base64}`, portrait: `data:${payload.portrait.contentType};base64,${payload.portrait.base64}` };
     } catch { return res.status(503).json({ ok: false, error: { code: 'IDENTITY_DOCUMENTS_UNAVAILABLE', message: 'Documents could not be retrieved.' } }); }
   }
-  return res.json({ ok: true, data: { documentType: identity.documentType, numberLastFour: identity.numberLastFour, submittedAt: identity.submittedAt, reviewedAt: identity.reviewedAt, images } });
+  return res.json({ ok: true, data: { documentType: identity.documentType, numberLastFour: identity.numberLastFour, documentNumber, submittedAt: identity.submittedAt, reviewedAt: identity.reviewedAt, images } });
 });
 
 router.put('/identity', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const parsed = guideIdentitySchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'Provide a government ID image, ID details, portrait and consent. Aadhaar must be masked, with only its last four digits.' } });
+  if (!parsed.success) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'Provide a government ID image, ID details, portrait and consent. Enter the full 12-digit Aadhaar number and use a masked document image.' } });
   let encrypted: string;
   const userId = requireUserId(req);
   try { encrypted = encryptGuideIdentity(parsed.data, userId); }

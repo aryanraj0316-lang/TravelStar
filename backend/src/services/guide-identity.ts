@@ -5,7 +5,7 @@ import { decodeChatImage } from './chat-attachments';
 import type { Prisma } from '@prisma/client';
 import { ApiError } from '../lib/http';
 
-export const GUIDE_IDENTITY_CONSENT = 'guide-identity-2026-12-10';
+export const GUIDE_IDENTITY_CONSENT = 'guide-identity-full-number-2026-12-10';
 const photo = z
   .object({
     contentType: z.enum(['image/jpeg', 'image/png']),
@@ -15,7 +15,7 @@ const photo = z
       .max(4 * 1024 * 1024),
   })
   .strict();
-export const guideIdentitySchema = z
+const identityFields = z
   .object({
     documentType: z.enum(['AADHAAR', 'PASSPORT', 'DRIVING_LICENSE', 'VOTER_ID']),
     documentNumber: z.string().trim().min(4).max(32),
@@ -25,20 +25,35 @@ export const guideIdentitySchema = z
     consent: z.literal(true),
     consentVersion: z.literal(GUIDE_IDENTITY_CONSENT),
   })
-  .strict()
-  .superRefine((value, ctx) => {
-    if (value.documentType === 'AADHAAR' && (!/^\d{4}$/.test(value.documentNumber) || value.aadhaarMasked !== true)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['documentNumber'],
-        message: 'Use only the last four Aadhaar digits and a masked document image.',
-      });
-    }
-    if (value.documentType !== 'AADHAAR' && !/^[A-Za-z0-9 -]{4,32}$/.test(value.documentNumber)) {
-      ctx.addIssue({ code: 'custom', path: ['documentNumber'], message: 'Enter a valid government ID number.' });
-    }
-  });
+  .strict();
+export const guideIdentitySchema = identityFields.superRefine((value, ctx) => {
+  if (value.documentType === 'AADHAAR' && (!/^\d{12}$/.test(value.documentNumber) || value.aadhaarMasked !== true)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['documentNumber'],
+      message: 'Enter the full 12-digit Aadhaar number and use a masked document image.',
+    });
+  }
+  if (value.documentType !== 'AADHAAR' && !/^[A-Za-z0-9 -]{4,32}$/.test(value.documentNumber)) {
+    ctx.addIssue({ code: 'custom', path: ['documentNumber'], message: 'Enter a valid government ID number.' });
+  }
+});
 export type GuideIdentityInput = z.infer<typeof guideIdentitySchema>;
+
+// Read old encrypted submissions without accepting last-four-only input on
+// new requests. Existing approvals and stored documents remain valid.
+const legacyIdentitySchema = identityFields
+  .extend({
+    consentVersion: z.literal('guide-identity-2026-12-10'),
+  })
+  .superRefine((value, ctx) => {
+    const valid =
+      value.documentType === 'AADHAAR'
+        ? /^\d{4}$/.test(value.documentNumber) && value.aadhaarMasked === true
+        : /^[A-Za-z0-9 -]{4,32}$/.test(value.documentNumber);
+    if (!valid) ctx.addIssue({ code: 'custom', path: ['documentNumber'], message: 'Invalid legacy identity details.' });
+  });
+const storedIdentitySchema = z.union([guideIdentitySchema, legacyIdentitySchema]);
 
 // Booking/assignment creation shares the same row lock as document
 // replacement and admin approval, closing the approval-check/write race.
@@ -46,11 +61,19 @@ export async function requireApprovedGuide(tx: Prisma.TransactionClient, guideId
   await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${guideId} FOR UPDATE`;
   const guide = await tx.guideProfile.findUnique({
     where: { id: guideId },
-    select: { archivedAt: true, user: { select: { safetyStatus: true } }, verifiedStatus: true, identitySubmittedAt: true, licenseNumber: true, licenseReviewStatus: true },
+    select: {
+      archivedAt: true,
+      user: { select: { safetyStatus: true } },
+      verifiedStatus: true,
+      identitySubmittedAt: true,
+      licenseNumber: true,
+      licenseReviewStatus: true,
+    },
   });
   if (
     !guide ||
-    guide.archivedAt || guide.user.safetyStatus?.suspended ||
+    guide.archivedAt ||
+    guide.user.safetyStatus?.suspended ||
     !guide.identitySubmittedAt ||
     guide.verifiedStatus !== 'VERIFIED' ||
     (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')
@@ -124,13 +147,13 @@ export function encryptGuideIdentity(input: GuideIdentityInput, ownerId: string)
     '.',
   );
 }
-export function decryptGuideIdentity(encrypted: string, ownerId: string): GuideIdentityInput {
+export function decryptGuideIdentity(encrypted: string, ownerId: string) {
   const [version, iv, tag, bytes, extra] = encrypted.split('.');
   if (version !== 'v1' || !iv || !tag || !bytes || extra) throw new Error('Identity documents unavailable');
   const decipher = createDecipheriv('aes-256-gcm', key(ownerId), Buffer.from(iv, 'base64url'));
   decipher.setAAD(aad);
   decipher.setAuthTag(Buffer.from(tag, 'base64url'));
-  return guideIdentitySchema.parse(
+  return storedIdentitySchema.parse(
     JSON.parse(Buffer.concat([decipher.update(Buffer.from(bytes, 'base64url')), decipher.final()]).toString('utf8')),
   );
 }

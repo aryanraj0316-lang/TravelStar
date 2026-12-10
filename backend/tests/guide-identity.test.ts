@@ -5,8 +5,10 @@ import {
   identityRecord,
 } from '../src/services/guide-identity';
 import { guideIdentityFixture } from './guide-identity-fixture';
+import { createCipheriv, createHash, randomBytes } from 'crypto';
+import { env } from '../src/config/env';
 
-test('requires both images, current consent, and masked Aadhaar last-four-only input', () => {
+test('requires both images, current consent, and full 12-digit Aadhaar input and masked document images', () => {
   const value = guideIdentityFixture();
   expect(guideIdentitySchema.safeParse(value).success).toBe(true);
   for (const patch of [
@@ -14,7 +16,10 @@ test('requires both images, current consent, and masked Aadhaar last-four-only i
     { portrait: undefined },
     { consent: false },
     { consentVersion: 'old' },
-    { documentNumber: '123456789012' },
+    { documentNumber: '1234' },
+    { documentNumber: '12345678901' },
+    { documentNumber: '1234567890123' },
+    { documentNumber: 'abcdefghijkl' },
     { aadhaarMasked: false },
     { document: { url: 'https://public.invalid/id.jpg' } },
   ])
@@ -33,6 +38,29 @@ test('encrypts each submission with authenticated encryption bound to the applic
   const metadata = identityRecord(value, a);
   expect(metadata.numberLastFour).toBe('1234');
   expect(metadata.revision).not.toBe(identityRecord(value, b).revision);
+});
+
+test('reads existing encrypted last-four submissions without accepting them as new applications', () => {
+  const legacy = { ...guideIdentityFixture(), documentNumber: '1234', consentVersion: 'guide-identity-2026-12-10' };
+  expect(guideIdentitySchema.safeParse(legacy).success).toBe(false);
+  const aad = Buffer.from('yatrenzo.guide-identity.v1');
+  const key = createHash('sha256')
+    .update(env.GUIDE_IDENTITY_ENCRYPTION_KEY ?? env.TRAVELLER_PROFILE_ENCRYPTION_KEY ?? env.JWT_SECRET)
+    .update(aad)
+    .update('legacy-owner')
+    .digest();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(aad);
+  const bytes = Buffer.concat([cipher.update(JSON.stringify(legacy)), cipher.final()]);
+  const encrypted = [
+    'v1',
+    iv.toString('base64url'),
+    cipher.getAuthTag().toString('base64url'),
+    bytes.toString('base64url'),
+  ].join('.');
+  expect(decryptGuideIdentity(encrypted, 'legacy-owner')).toEqual(legacy);
+  expect(() => decryptGuideIdentity(encrypted, 'other-owner')).toThrow();
 });
 test('rejects false MIME types, corrupt base64, repeated ID images and decompression-bomb dimensions', () => {
   const value = guideIdentityFixture();

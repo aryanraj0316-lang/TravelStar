@@ -26,8 +26,8 @@ export const emptyGuideIdentity = (): GuideIdentityDraft => ({
 export function identitySubmission(value: GuideIdentityDraft): GuideIdentityInput {
   if (!value.document || !value.portrait || !value.consent || value.documentNumber.trim().length < 4)
     throw new Error('Add both images, ID details and your consent.');
-  if (value.documentType === 'AADHAAR' && (!/^\d{4}$/.test(value.documentNumber.trim()) || !value.aadhaarMasked))
-    throw new Error('Use a masked Aadhaar image and only its last four digits.');
+  if (value.documentType === 'AADHAAR' && (!/^\d{12}$/.test(value.documentNumber.trim()) || !value.aadhaarMasked))
+    throw new Error('Enter the full 12-digit Aadhaar number and use a masked document image.');
   return {
     documentType: value.documentType,
     documentNumber: value.documentNumber.trim(),
@@ -35,11 +35,11 @@ export function identitySubmission(value: GuideIdentityDraft): GuideIdentityInpu
     document: { contentType: value.document.contentType, base64: value.document.base64 },
     portrait: { contentType: value.portrait.contentType, base64: value.portrait.base64 },
     consent: true,
-    consentVersion: 'guide-identity-2026-12-10',
+    consentVersion: 'guide-identity-full-number-2026-12-10',
   };
 }
 const types = [
-  ['AADHAAR', 'Masked Aadhaar'],
+  ['AADHAAR', 'Aadhaar'],
   ['PASSPORT', 'Passport'],
   ['DRIVING_LICENSE', 'Driving licence'],
   ['VOTER_ID', 'Voter ID'],
@@ -109,10 +109,10 @@ export function GuideIdentityForm({
         ))}
       </View>
       <Input
-        label={value.documentType === 'AADHAAR' ? 'Aadhaar — last four digits only' : 'Government ID number'}
+        label={value.documentType === 'AADHAAR' ? 'Full Aadhaar number (12 digits)' : 'Government ID number'}
         value={value.documentNumber}
         onChangeText={(documentNumber) => onChange({ ...value, documentNumber })}
-        maxLength={value.documentType === 'AADHAAR' ? 4 : 32}
+        maxLength={value.documentType === 'AADHAAR' ? 12 : 32}
         keyboardType={value.documentType === 'AADHAAR' ? 'number-pad' : 'default'}
         autoCapitalize="characters"
         autoCorrect={false}
@@ -163,9 +163,10 @@ export function GuideIdentityForm({
         style={s.check}
       >
         <Text style={s.body}>
-          {value.consent ? '☑' : '☐'} I consent to Yatrenzo storing these documents encrypted for manual guide
-          verification. Only me and authorized administrators may access them. Images are removed within 30 days after
-          approval, or within 90 days if not reviewed; account deletion also removes them.
+          {value.consent ? '☑' : '☐'} I consent to Yatrenzo storing my full ID number and these documents encrypted for
+          manual guide verification. Only me and authorized administrators may access them. The full number and images
+          are removed within 30 days after approval, or within 90 days if not reviewed; account deletion also removes
+          them.
         </Text>
       </Pressable>
     </View>
