@@ -19,10 +19,84 @@ import { canAccessDemoComponent, canAccessDemoEntity, demoReviewVisibilityWhere,
 import { decryptGuideIdentity, encryptGuideIdentity, guideIdentitySchema, identityRecord } from '../../services/guide-identity';
 import { requireApprovedGuide } from '../../services/guide-identity';
 import { canonicalGuidePlaces, guidePlaces } from '../../services/guide-places';
-import { decideGuideAssignment, revalidateGuideAssignments } from '../../services/guide-engagements';
+import { changeGuideRate, decideGuideAssignment, revalidateGuideAssignments } from '../../services/guide-engagements';
+import { acceptedTripGuides, ensureGuideGroup } from '../../services/guide-group';
 import { ApiError } from '../../lib/http';
+import { blockedBetween } from '../../services/content-safety';
 
 const router = Router();
+
+router.post('/assignments/:assignmentId/chat', async (req, res) => {
+  const id = z.string().uuid().parse(req.params.assignmentId), userId = requireUserId(req);
+  const row = await prisma.tripTimelineStopGuide.findUnique({ where: { id }, include: {
+    guideProfile: { select: { userId: true } }, tripTimelineStop: { include: { trip: true } },
+  } });
+  if (!row || ![row.guideProfile.userId, row.tripTimelineStop.trip.creatorId].includes(userId) ||
+      !(await canAccessDemoEntity('TRIP', row.tripTimelineStop.tripId, userId, isDemoAdministrator(req))) ||
+      !(await canAccessDemoEntity('GUIDE', row.guideProfileId, userId, isDemoAdministrator(req))) ||
+      !(await canAccessDemoEntity('USER', row.guideProfile.userId, userId, isDemoAdministrator(req))) ||
+      !(await canAccessDemoEntity('USER', row.tripTimelineStop.trip.creatorId, userId, isDemoAdministrator(req))))
+    throw new ApiError(404, 'NOT_FOUND', 'Guide proposal not found.');
+  if (await blockedBetween(row.guideProfile.userId, row.tripTimelineStop.trip.creatorId))
+    throw new ApiError(403, 'CONTACT_BLOCKED', 'Direct contact is unavailable.');
+  const room = await prisma.$transaction(async tx => {
+    await requireApprovedGuide(tx, row.guideProfileId);
+    const result = await tx.chatRoom.upsert({ where: { guideAssignmentId: id },
+      create: { guideAssignmentId: id, name: `Guide proposal · ${row.tripTimelineStop.trip.name}`, isGroup: false }, update: {} });
+    await tx.chatRoomMember.createMany({ data: [...new Set([row.guideProfile.userId, row.tripTimelineStop.trip.creatorId])]
+      .map(memberId => ({ chatRoomId: result.id, userId: memberId })), skipDuplicates: true });
+    return result;
+  });
+  return res.json({ ok: true, data: { chatRoomId: room.id } });
+});
+
+const guideDetailsSchema = z.object({
+  experienceYears: z.number().int().min(0).max(80),
+  expertisePlaces: z.array(z.string().trim().min(1).max(120)).min(1).max(50),
+  languagesSpoken: z.array(z.string().trim().min(1).max(80)).min(1).max(20),
+  hourlyRate: z.number().min(0).max(10_000_000), dailyRate: z.number().min(0).max(10_000_000),
+}).strict();
+router.put('/profile', async (req, res) => {
+  const input = guideDetailsSchema.parse(req.body), userId = requireUserId(req);
+  const own = await prisma.guideProfile.findUnique({ where: { userId }, select: { id: true } });
+  if (!own) throw new ApiError(404, 'NOT_FOUND', 'Guide profile not found.');
+  const result = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${own.id} FOR UPDATE`;
+    const updated = await tx.guideProfile.update({ where: { id: own.id }, data: {
+      ...input, expertisePlaceIds: canonicalGuidePlaces(input.expertisePlaces),
+    } });
+    await revalidateGuideAssignments(tx, own.id);
+    return updated;
+  }, { isolationLevel: 'Serializable' });
+  return res.json({ ok: true, data: result });
+});
+
+for (const endpoint of ['rate', 'rate-decision'] as const) router.post(`/assignments/:assignmentId/${endpoint}`, async (req, res) => {
+  const id = z.string().uuid().parse(req.params.assignmentId), userId = requireUserId(req);
+  const input = (endpoint === 'rate'
+    ? z.object({ revision: z.string().uuid(), amount: z.number().min(0).max(10_000_000) }).strict()
+    : z.object({ revision: z.string().uuid(), decision: z.enum(['ACCEPTED', 'DECLINED']) }).strict()).parse(req.body);
+  const row = await prisma.tripTimelineStopGuide.findUnique({ where: { id }, include: {
+    guideProfile: true, tripTimelineStop: { include: { trip: true } },
+  } });
+  if (!row || !(endpoint === 'rate' ? row.guideProfile.userId === userId : row.tripTimelineStop.trip.creatorId === userId) ||
+      !(await canAccessDemoEntity('TRIP', row.tripTimelineStop.tripId, userId, isDemoAdministrator(req))) ||
+      !(await canAccessDemoEntity('GUIDE', row.guideProfileId, userId, isDemoAdministrator(req))) ||
+      !(await canAccessDemoEntity('USER', row.guideProfile.userId, userId, isDemoAdministrator(req))) ||
+      !(await canAccessDemoEntity('USER', row.tripTimelineStop.trip.creatorId, userId, isDemoAdministrator(req))))
+    throw new ApiError(404, 'NOT_FOUND', 'Guide proposal not found.');
+  const recipient = endpoint === 'rate' ? row.tripTimelineStop.trip.creatorId : row.guideProfile.userId;
+  const title = endpoint === 'rate' ? 'Guide proposed a custom rate' : 'Organizer responded to your guide rate';
+  const result = await prisma.$transaction(async tx => {
+    const updated = await changeGuideRate(tx, id, userId, input.revision, input);
+    await tx.notification.create({ data: { userId: recipient, guideAssignmentId: id, tripId: row.tripTimelineStop.tripId,
+      type: 'TRIP', title, content: endpoint === 'rate' ? 'Review the custom trip fee in Guides. Chat with the guide if needed.' : updated.status === 'ACCEPTED' ? 'Your custom rate was accepted. You are confirmed as a guide and can open the trip group.' : 'Your custom rate was declined. Contact the organizer if you want to discuss another proposal.', time: 'Just now' } });
+    return updated;
+  }, { isolationLevel: 'Serializable' });
+  await sendPushToUsers([recipient], 'TRIP', { title, body: 'Open your guide proposal to see the update.',
+    data: { screen: endpoint === 'rate' ? 'group-organizer' : 'travel-guide', tripId: row.tripTimelineStop.tripId, guideAssignmentId: id } });
+  return res.json({ ok: true, data: result });
+});
 
 router.get('/places', (_req, res) => res.json({ ok: true, data: guidePlaces }));
 router.put('/profile/places', async (req, res) => {
@@ -48,7 +122,17 @@ router.get('/assignments', async (req, res) => {
     return tx.tripTimelineStopGuide.findMany({ where: { guideProfileId: guide.id }, orderBy: { updatedAt: 'desc' }, take: 100, include: { tripTimelineStop: { include: { trip: { select: { id: true, name: true, startDate: true, endDate: true, creatorId: true } } } } } });
   });
   const visible = [];
-  for (const row of rows) if (await canAccessDemoEntity('TRIP', row.tripTimelineStop.tripId, userId, isDemoAdministrator(req)) && await canAccessDemoEntity('USER', row.tripTimelineStop.trip.creatorId, userId, isDemoAdministrator(req))) visible.push({ id: row.id, revision: row.revision, status: row.status, amount: row.offeredAmount.toFixed(2), note: row.note, city: row.tripTimelineStop.city, trip: row.tripTimelineStop.trip });
+  for (const row of rows) {
+    if (!(await canAccessDemoEntity('TRIP', row.tripTimelineStop.tripId, userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('GUIDE', guide.id, userId, isDemoAdministrator(req))) ||
+        !(await canAccessDemoEntity('USER', row.tripTimelineStop.trip.creatorId, userId, isDemoAdministrator(req)))) continue;
+    let chatRoomId: string | null = null;
+    if (row.status === 'ACCEPTED' && (await acceptedTripGuides(prisma, row.tripTimelineStop.tripId)).some(r => r.id === row.id))
+      chatRoomId = await ensureGuideGroup(prisma, row.tripTimelineStop.tripId, userId);
+    visible.push({ id: row.id, revision: row.revision, status: row.status, amount: row.offeredAmount.toFixed(2),
+      customAmount: row.customAmount?.toFixed(2) ?? null, chatRoomId,
+      note: row.note, city: row.tripTimelineStop.city, trip: row.tripTimelineStop.trip });
+  }
   return res.set('Cache-Control', 'no-store').json({ ok: true, data: visible });
 });
 router.post('/assignments/:assignmentId/decision', async (req, res) => {

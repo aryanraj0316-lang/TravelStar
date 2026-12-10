@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { Decimal } from '@prisma/client/runtime/library';
 import { ApiError } from '../lib/http';
 import { guideCoversStop } from './guide-route-matching';
-import { guidePlaceId } from './guide-places';
+import { guideContextHash } from './guide-assignment-context';
+import { ensureGuideGroup, removeUnusedGuideGroup } from './guide-group';
 import { requireApprovedGuide } from './guide-identity';
 type Tx = Prisma.TransactionClient;
 
@@ -25,22 +26,7 @@ export async function assignmentContext(tx: Tx, stopId: string, guideId: string)
     !!guide.identitySubmittedAt &&
     (!guide.licenseNumber || guide.licenseReviewStatus === 'APPROVED') &&
     guideCoversStop(guide, stop);
-  const hash = createHash('sha256')
-    .update(
-      JSON.stringify({
-        stopId,
-        tripId: stop.tripId,
-        start: stop.trip.startDate,
-        end: stop.trip.endDate,
-      placeId: guidePlaceId(stop.city),
-        lat: stop.latitude,
-        lon: stop.longitude,
-        days: stop.stayDays,
-        order: stop.order,
-      guideId,
-      }),
-    )
-    .digest('hex');
+  const hash = guideContextHash(stop, guideId);
   return { stop, guide, hash, valid };
 }
 
@@ -54,8 +40,9 @@ export async function revalidateGuideAssignments(tx: Tx, guideId: string) {
     if (!context.valid || context.hash !== row.contextHash) {
       await tx.tripTimelineStopGuide.update({
         where: { id: row.id },
-        data: { status: 'NEEDS_REVIEW', revision: randomUUID() },
+        data: { status: 'NEEDS_REVIEW', customAmount: null, revision: randomUUID() },
       });
+      await removeUnusedGuideGroup(tx, context.stop.tripId, context.guide.userId);
       await tx.notification.createMany({
         data: [context.stop.trip.creatorId, context.guide.userId].map((userId) => ({
           userId,
@@ -155,9 +142,15 @@ export async function requestGuideAssignment(
     amount === undefined
       ? new Decimal(context.guide.dailyRate).mul(Math.max(1, context.stop.stayDays))
       : new Decimal(amount);
-  if (offeredAmount.lt(0) || offeredAmount.gt(10_000_000) || offeredAmount.decimalPlaces() > 2) throw new ApiError(400, 'VALIDATION_FAILED', 'The fee offer must be between zero and ₹10,000,000, with at most two decimal places.');
+  if (offeredAmount.lt(0) || offeredAmount.gt(10_000_000) || offeredAmount.decimalPlaces() > 2)
+    throw new ApiError(
+      400,
+      'VALIDATION_FAILED',
+      'The fee offer must be between zero and ₹10,000,000, with at most two decimal places.',
+    );
   const data = {
     offeredAmount,
+    customAmount: null,
     note: note ?? null,
     status: 'PENDING' as const,
     contextHash: context.hash,
@@ -195,6 +188,8 @@ export async function decideGuideAssignment(
       'CONFLICT',
       'The trip or your service area changed. Ask the organizer to send a fresh request.',
     );
+  if (decision === 'ACCEPTED' && current.customAmount !== null)
+    throw new ApiError(409, 'CONFLICT', 'Wait for the organizer to respond to your custom rate.');
   if (decision === 'ACCEPTED')
     await assertGuideAvailable(
       tx,
@@ -203,8 +198,70 @@ export async function decideGuideAssignment(
       context.stop.trip.endDate,
       context.stop.tripId,
     );
-  return tx.tripTimelineStopGuide.update({
+  const updated = await tx.tripTimelineStopGuide.update({
     where: { id: assignmentId },
-    data: { status: decision, decisionAt: new Date(), revision: randomUUID() },
+    data: { status: decision, ...(decision === 'DECLINED' ? { customAmount: null } : {}), decisionAt: new Date(), revision: randomUUID() },
   });
+  if (decision === 'ACCEPTED') await ensureGuideGroup(tx, context.stop.tripId, userId);
+  return updated;
+}
+
+export async function changeGuideRate(
+  tx: Tx,
+  assignmentId: string,
+  actorId: string,
+  revision: string,
+  action: { amount: number } | { decision: 'ACCEPTED' | 'DECLINED' },
+) {
+  const row = await tx.tripTimelineStopGuide.findUnique({
+    where: { id: assignmentId },
+    include: { guideProfile: true, tripTimelineStop: { include: { trip: true } } },
+  });
+  const isGuide = 'amount' in action;
+  if (!row || (isGuide ? row.guideProfile.userId !== actorId : row.tripTimelineStop.trip.creatorId !== actorId))
+    throw new ApiError(404, 'NOT_FOUND', 'Guide proposal not found.');
+  await tx.$queryRaw`SELECT "id" FROM "Trip" WHERE "id" = ${row.tripTimelineStop.tripId} FOR UPDATE`;
+  await requireApprovedGuide(tx, row.guideProfileId);
+  await revalidateGuideAssignments(tx, row.guideProfileId);
+  const current = await tx.tripTimelineStopGuide.findUniqueOrThrow({ where: { id: assignmentId } });
+  const context = await assignmentContext(tx, row.tripTimelineStopId, row.guideProfileId);
+  if (
+    current.status !== 'PENDING' ||
+    current.revision !== revision ||
+    !context.valid ||
+    current.contextHash !== context.hash ||
+    context.stop.trip.endDate < new Date()
+  )
+    throw new ApiError(409, 'CONFLICT', 'This proposal changed. Refresh before responding.');
+  if (isGuide) {
+    const amount = new Decimal(action.amount);
+    if (amount.lt(0) || amount.gt(10_000_000) || amount.decimalPlaces() > 2)
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Enter a valid trip fee with at most two decimal places.');
+    return tx.tripTimelineStopGuide.update({
+      where: { id: assignmentId },
+      data: { customAmount: amount, revision: randomUUID() },
+    });
+  }
+  if (current.customAmount === null)
+    throw new ApiError(409, 'CONFLICT', 'There is no custom rate awaiting your decision.');
+  if (action.decision === 'ACCEPTED')
+    await assertGuideAvailable(
+      tx,
+      row.guideProfileId,
+      context.stop.trip.startDate,
+      context.stop.trip.endDate,
+      context.stop.tripId,
+    );
+  const updated = await tx.tripTimelineStopGuide.update({
+    where: { id: assignmentId },
+    data: {
+      status: action.decision,
+      ...(action.decision === 'ACCEPTED' ? { offeredAmount: current.customAmount } : {}),
+      customAmount: null,
+      revision: randomUUID(),
+      decisionAt: new Date(),
+    },
+  });
+  if (action.decision === 'ACCEPTED') await ensureGuideGroup(tx, context.stop.tripId, row.guideProfile.userId);
+  return updated;
 }

@@ -1,4 +1,5 @@
 import { blockedBetween, assertRoomContact, safetySets } from '../../services/content-safety';
+import { acceptedTripGuides } from '../../services/guide-group';
 import { Router } from 'express';
 import { z } from 'zod';
 import { NotificationCategory } from '@prisma/client';
@@ -229,7 +230,7 @@ router.get('/', async (req, res) => {
         unread: unreadCount > 0,
         unreadCount,
         badge: room.isGroup
-          ? (trip?.creatorId === tokenUserId ? 'Organizer' : 'Member')
+          ? (trip?.creatorId === tokenUserId ? 'Organizer' : m.guideOnly ? 'Guide' : 'Member')
           : 'Direct',
         lastMessageAt: sortDate.toISOString(),
         // This user's own membership row — `m` is always their own, since
@@ -426,6 +427,7 @@ router.get('/:id', async (req, res) => {
 
     const tripObj = room.trip || room.inquiryTrip;
     const organizerId = tripObj?.creatorId;
+    const guideUsers = new Set(room.tripId ? (await acceptedTripGuides(prisma, room.tripId)).map(row => row.guideProfile.userId) : []);
 
     const membersList = room.members.map((m) => ({
       id: m.user.id,
@@ -435,7 +437,7 @@ router.get('/:id', async (req, res) => {
           ? m.user.email.split('@')[0]
           : 'Member',
       avatar: m.user.profile?.avatarUrl ?? null,
-      role: m.user.id === organizerId ? 'Organizer' : 'Member',
+      role: m.user.id === organizerId ? 'Organizer' : guideUsers.has(m.user.id) ? 'Guide' : 'Member',
     }));
 
     const otherMember = !room.isGroup ? room.members.find((m) => m.user.id !== tokenUserId) : null;
@@ -517,6 +519,8 @@ router.get('/:id/messages', async (req, res) => {
     // else's — see services/message-status.ts.
     const ownMessageIds = page.filter((m) => m.senderId === tokenUserId && !m.isSystem).map((m) => m.id);
     const statuses = await statusesForOwnMessages(id, tokenUserId, ownMessageIds);
+    const tripId = dbMessages[0]?.chatRoom?.tripId;
+    const guideUsers = new Set(tripId ? (await acceptedTripGuides(prisma, tripId)).map(row => row.guideProfile.userId) : []);
 
     const history = page
       .map((m) => {
@@ -531,7 +535,7 @@ router.get('/:id/messages', async (req, res) => {
               ? (m.sender.email.split('@')[0] ?? 'Member')
               : 'Member';
           const tripCreatorId = m.chatRoom?.trip?.creatorId || m.chatRoom?.inquiryTrip?.creatorId;
-          role = m.senderId === tripCreatorId ? 'Organizer' : 'Tourist';
+          role = m.senderId === tripCreatorId ? 'Organizer' : guideUsers.has(m.senderId) ? 'Guide' : 'Tourist';
           avatar = m.sender?.profile?.avatarUrl ?? null;
         }
 

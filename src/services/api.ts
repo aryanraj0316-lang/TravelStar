@@ -267,6 +267,9 @@ export type TransitMode = 'CAB' | 'TRAIN' | 'FLIGHT' | 'BUS';
  * the stop without stay/transit detail rather than inventing any.
  */
 export interface TripTimelineStopGuide {
+  userId?: string;
+  customAmount?: string | null;
+  revision?: string;
   assignmentId?: string;
   status?: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'CANCELLED' | 'NEEDS_REVIEW';
   amount?: string;
@@ -989,8 +992,8 @@ export const apiService = {
     return request<OrganizerAgreementView>(`/trips/${tripId}/organizer-agreement`);
   },
 
-  async getTripMembers(tripId: string): Promise<TripMemberRow[] | null> {
-    return request<TripMemberRow[]>(`/trips/${tripId}/members`);
+  async getTripMembers(tripId: string, includeGuides = false): Promise<TripMemberRow[] | null> {
+    return request<TripMemberRow[]>(`/trips/${tripId}/members${includeGuides ? "?includeGuides=true" : ""}`);
   },
 
   // docs/REMEDIATION.md §8.6 — organizer roster tools (check-in, room/seat
@@ -1463,6 +1466,10 @@ export const apiService = {
   },
   async getGuidePlaceCatalog(): Promise<{ id: string; name: string; state: string }[]> { return request('/guides/places'); },
   async updateMyGuidePlaces(places: string[]): Promise<unknown> { return request('/guides/profile/places', { method: 'PUT', noRetry: true, body: JSON.stringify({ places }) }); },
+  async updateMyGuideProfile(data: { experienceYears: number; expertisePlaces: string[]; languagesSpoken: string[]; hourlyRate: number; dailyRate: number }): Promise<GuideProfile> { return request('/guides/profile', { method: 'PUT', noRetry: true, body: JSON.stringify(data) }); },
+  async proposeGuideRate(id: string, revision: string, amount: number): Promise<unknown> { return request(`/guides/assignments/${id}/rate`, { method: 'POST', noRetry: true, body: JSON.stringify({ revision, amount }) }); },
+  async decideGuideRate(id: string, revision: string, decision: 'ACCEPTED' | 'DECLINED'): Promise<unknown> { return request(`/guides/assignments/${id}/rate-decision`, { method: 'POST', noRetry: true, body: JSON.stringify({ revision, decision }) }); },
+  async openGuideProposalChat(id: string): Promise<{ chatRoomId: string }> { return request(`/guides/assignments/${id}/chat`, { method: 'POST', noRetry: true, body: '{}' }); },
   async getGuideAssignments(): Promise<import('@/types/api').GuideAssignment[]> { return request('/guides/assignments'); },
   async decideGuideAssignment(id: string, revision: string, decision: 'ACCEPTED' | 'DECLINED'): Promise<unknown> { return request(`/guides/assignments/${id}/decision`, { method: 'POST', noRetry: true, body: JSON.stringify({ revision, decision }) }); },
   async confirmAdminDeletion(token: string, type: AdminDeletionType, id: string, data: { ticket: string; confirmation: string; password: string }): Promise<{ deleted: boolean } | null> {

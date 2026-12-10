@@ -1853,6 +1853,26 @@ export default function GroupOrganizerScreen() {
     }
   };
 
+  const chatWithGuide = async (assignmentId: string) => {
+    try {
+      const thread = await apiService.openGuideProposalChat(assignmentId);
+      if (thread) router.push({ pathname: '/(tabs)/chat', params: { roomId: thread.chatRoomId } });
+    } catch (e) { toast(errorToastMessage(e, 'Could not open guide chat.'), 'error'); }
+  };
+  const decideCustomGuideRate = async (g: TripTimelineStop['assignedGuides'][number], decision: 'ACCEPTED' | 'DECLINED') => {
+    if (!selectedCreation || !g.assignmentId || !g.revision || g.customAmount == null) return;
+    if (!(await confirm({ title: decision === 'ACCEPTED' ? 'Accept this guide rate?' : 'Decline this guide rate?',
+      message: `${g.name} · ${formatINR(g.customAmount, { showPaise: true })}\n${decision === 'ACCEPTED' ? 'This confirms the guide at this rate and adds them to the trip group. No payment is collected here.' : 'This closes the proposal. You can chat or send a new request.'}`,
+      confirmLabel: decision === 'ACCEPTED' ? 'Accept and confirm guide' : 'Decline rate' }))) return;
+    setAssigningGuideKey(g.assignmentId);
+    try {
+      await apiService.decideGuideRate(g.assignmentId, g.revision, decision);
+      await fetchTripTimeline(selectedCreation.id);
+      toast(decision === 'ACCEPTED' ? 'Guide confirmed at the custom rate.' : 'Custom rate declined.', 'success');
+    } catch (e) { toast(errorToastMessage(e, 'The proposal changed. Refresh and try again.'), 'error'); void fetchTripTimeline(selectedCreation.id); }
+    finally { setAssigningGuideKey(null); }
+  };
+
   const fetchTourMembers = useCallback((tripId: string) => {
     apiService
       .getTripMembers(tripId)
@@ -4017,7 +4037,15 @@ export default function GroupOrganizerScreen() {
                                     <View key={g.guideProfileId} style={styles.assignedGuideChip}>
                                       <View style={{ flex: 1 }}>
                                         <Text style={styles.assignedGuideName}>{g.name}</Text>
-                                        <Text style={styles.memberNoMetaText}>{(g.status ?? 'NEEDS_REVIEW').replaceAll('_', ' ')}{g.amount ? ` · Fee ${formatINR(g.amount)}` : ''}</Text>
+                                        <Text style={styles.memberNoMetaText}>{(g.status ?? 'NEEDS_REVIEW').replaceAll('_', ' ')}{g.amount ? ` · Fee ${formatINR(g.amount, { showPaise: true })}` : ''}</Text>
+                                        {g.status === 'PENDING' && g.customAmount != null ? <>
+                                          <Text style={styles.assignedGuideName}>Custom rate: {formatINR(g.customAmount)}</Text>
+                                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                                            <Button label="Accept custom rate" disabled={!!assigningGuideKey} onPress={() => void decideCustomGuideRate(g, 'ACCEPTED')} />
+                                            <Button label="Decline rate" disabled={!!assigningGuideKey} onPress={() => void decideCustomGuideRate(g, 'DECLINED')} />
+                                          </View>
+                                        </> : null}
+                                        {g.assignmentId ? <Button label="Chat with guide" onPress={() => void chatWithGuide(g.assignmentId!)} /> : null}
                                         {g.note ? (
                                           <Text style={styles.memberNoMetaText}>{g.note}</Text>
                                         ) : null}

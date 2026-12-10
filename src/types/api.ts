@@ -257,6 +257,7 @@ export interface StoryPayload {
 // ── Trips: members, expenses, join requests ───────────────────────────
 
 export interface TripMemberRow {
+  isGuide?: boolean;
   id: string;
   /** null on a pending companion — they have no account yet. */
   userId: string | null;
@@ -761,7 +762,7 @@ export interface PublicGuide {
   expertise: string[];
   experienceYears: number;
 }
-export interface GuideAssignment { id: string; revision: string; status: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'CANCELLED' | 'NEEDS_REVIEW'; amount: string; city: string; note: string | null; trip: { id: string; name: string; startDate: string; endDate: string } }
+export interface GuideAssignment { id: string; revision: string; status: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'CANCELLED' | 'NEEDS_REVIEW'; amount: string; customAmount: string | null; chatRoomId: string | null; city: string; note: string | null; trip: { id: string; name: string; startDate: string; endDate: string; creatorId: string } }
 
 // ── Guide bookings ─────────────────────────────────────────────────
 // v1 has no payment provider, so a booking is a request the guide accepts

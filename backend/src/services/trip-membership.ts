@@ -1,6 +1,7 @@
 import type { JoinRequestStatus, Prisma } from '@prisma/client';
 import prisma from './db';
 import { logger } from '../lib/logger';
+import { acceptedTripGuides } from './guide-group';
 
 /**
  * The single, transactional core for "a user becomes a member of a trip,
@@ -544,6 +545,10 @@ export async function releaseSeatAndLeave(
       return { ok: false as const, reason: 'JOIN_REQUEST_NOT_FOUND' as const };
     }
 
+    // Serialize membership removal with guide acceptance/cancellation on
+    // the same trip, preserving whichever independent access remains.
+    await tx.$queryRaw`SELECT "id" FROM "Trip" WHERE "id" = ${request.tripId} FOR UPDATE`;
+
     const wasHolding = SEAT_HOLDING_STATUSES.includes(request.status);
 
     const changed = targetStatus
@@ -569,9 +574,12 @@ export async function releaseSeatAndLeave(
 
     const chatRoom = await tx.chatRoom.findUnique({ where: { tripId: request.tripId } });
     if (chatRoom) {
-      await tx.chatRoomMember.deleteMany({
-        where: { chatRoomId: chatRoom.id, userId: request.userId },
+      const remainsGuide = (await acceptedTripGuides(tx, request.tripId)).some(row => row.guideProfile.userId === request.userId);
+      if (remainsGuide) await tx.chatRoomMember.upsert({
+        where: { chatRoomId_userId: { chatRoomId: chatRoom.id, userId: request.userId } },
+        create: { chatRoomId: chatRoom.id, userId: request.userId, guideOnly: true }, update: { guideOnly: true },
       });
+      else await tx.chatRoomMember.deleteMany({ where: { chatRoomId: chatRoom.id, userId: request.userId } });
     }
 
     // Returned by the request's own stored partySize — a family of 4 that

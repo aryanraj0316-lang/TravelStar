@@ -349,7 +349,7 @@ function mapChatSummaries(res: ChatRoomSummary[]): ChatRoom[] {
     latestTime: r.latestTime,
     unreadCount: r.unreadCount || 0,
     badge: r.badge || 'Member',
-    myRole: r.badge === 'Organizer' || r.badge === 'Organizer Trip' ? 'Organizer' : 'Member',
+    myRole: r.badge === 'Organizer' || r.badge === 'Organizer Trip' ? 'Organizer' : r.badge === 'Guide' ? 'Guide' : 'Member',
     lastMessageAt: r.lastMessageAt || '1970-01-01T00:00:00.000Z',
     muted: !!r.muted,
     inquiryTripId: r.inquiryTripId ?? null,
@@ -1494,7 +1494,7 @@ function ChatScreen() {
   useEffect(() => {
     if (selectedTripId) {
       apiService
-        .getTripMembers(selectedTripId)
+        .getTripMembers(selectedTripId, true)
         .then((membersData) => {
           if (membersData && Array.isArray(membersData)) {
             const mapped = membersData.map((m) => ({
@@ -1503,7 +1503,7 @@ function ChatScreen() {
               id: m.userId ?? undefined,
               name: (m.name || '').replace(/\s*\((Creator|Organizer)\)\s*$/i, '').trim(),
               avatar: m.avatar || '',
-              role: m.isCreator ? 'Organizer' : 'Tourist',
+              role: m.isCreator ? 'Organizer' : m.isGuide ? 'Guide' : 'Tourist',
               isPendingCompanion: !!m.isPendingCompanion,
             }));
             setDbMembers(mapped);

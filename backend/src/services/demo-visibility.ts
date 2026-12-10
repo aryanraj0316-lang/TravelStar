@@ -1,3 +1,4 @@
+import { guideMembershipAllowed } from './guide-group';
 import type { Request } from 'express';
 import type { Prisma } from '@prisma/client';
 import prisma from './db';
@@ -166,12 +167,27 @@ export async function canAccessDemoChatRoom(roomId: string, userId: string, admi
     where: { id: roomId },
     select: {
       tripId: true, trip: { select: { creatorId: true } },
+      guideAssignment: { select: { guideProfileId: true, guideProfile: { select: { userId: true } }, tripTimelineStop: { select: { tripId: true, trip: { select: { creatorId: true } } } } } },
       inquiryTripId: true, inquiryTrip: { select: { creatorId: true } },
       inquiryUserId: true, dmUserAId: true, dmUserBId: true,
-      members: { select: { userId: true } },
+      members: { select: { userId: true, guideOnly: true } },
     },
   });
   if (!room) return false;
+  if (room.guideAssignment) {
+    const proposal = room.guideAssignment;
+    if (!(await canAccessDemoEntity('TRIP', proposal.tripTimelineStop.tripId, userId)) ||
+        !(await canAccessDemoEntity('GUIDE', proposal.guideProfileId, userId)) ||
+        !(await canAccessDemoEntity('USER', proposal.guideProfile.userId, userId)) ||
+        !(await canAccessDemoEntity('USER', proposal.tripTimelineStop.trip.creatorId, userId))) return false;
+  }
+  if (room.members.some(member => member.userId === userId && member.guideOnly) &&
+      !(await guideMembershipAllowed(roomId, userId))) return false;
+  const guideUsers = room.members.filter(member => member.guideOnly).map(member => member.userId);
+  if (guideUsers.length) {
+    const profiles = await prisma.guideProfile.findMany({ where: { userId: { in: guideUsers } }, select: { id: true } });
+    if (!(await Promise.all(profiles.map(guide => canAccessDemoEntity('GUIDE', guide.id, userId)))).every(Boolean)) return false;
+  }
   const tripIds = [...new Set([room.tripId, room.inquiryTripId].filter((id): id is string => Boolean(id)))];
   const accountIds = [...new Set([
     room.trip?.creatorId, room.inquiryTrip?.creatorId, room.inquiryUserId,
@@ -351,9 +367,11 @@ export async function demoNotificationVisibilityWhere(userId: string, administra
       ] },
       select: { id: true },
     }) : [],
-    allHiddenTrips.length || hiddenUsers.length ? prisma.chatRoom.findMany({
+    allHiddenTrips.length || hiddenUsers.length || hiddenGuides.length ? prisma.chatRoom.findMany({
       where: { OR: [
         ...(allHiddenTrips.length ? [{ tripId: { in: allHiddenTrips } }, { inquiryTripId: { in: allHiddenTrips } }] : []),
+        ...(allHiddenTrips.length ? [{ guideAssignment: { tripTimelineStop: { tripId: { in: allHiddenTrips } } } }] : []),
+        ...(hiddenGuides.length ? [{ guideAssignment: { guideProfileId: { in: hiddenGuides } } }] : []),
         ...(hiddenUsers.length ? [
           { inquiryUserId: { in: hiddenUsers } }, { dmUserAId: { in: hiddenUsers } }, { dmUserBId: { in: hiddenUsers } },
           { members: { some: { userId: { in: hiddenUsers } } } },

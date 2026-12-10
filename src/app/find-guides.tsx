@@ -17,35 +17,13 @@ import type { TripTimelineStop } from '@/services/api';
 import { queryKeys } from '@/lib/query-keys';
 import { sectionState } from '@/lib/query-state';
 import { formatINR } from '@/lib/money';
-import { formatDateShort } from '@/lib/datetime';
 import { errorToastMessage, toast } from '@/lib/feedback';
 import { useApp } from '@/store/AppContext';
 import { Avatar, Button, ScreenEmpty, ScreenError, ScreenLoading, Sheet } from '@/components/ui';
 import { C, MIN_TOUCH_TARGET } from '@/theme/tokens';
-import type { GuidePackage, GuideReview, PublicGuide, ReviewableEngagement } from '@/types/api';
+import type { GuideReview, PublicGuide, ReviewableEngagement } from '@/types/api';
 
-/**
- * Browsing and booking a guide.
- *
- * GET /guides, GET /guides/:id/packages and the whole /bookings API existed
- * on the server, but nothing in the app called any of them: a guide could
- * publish a profile, packages and reels that no user of the app could
- * reach, and because no client could create a Booking, every guide's
- * earnings screen was zero by construction rather than by accident.
- */
-
-/** The next 30 days, as the set of travel dates a booking can start on. */
-function upcomingDates(count = 30): Date[] {
-  const out: Date[] = [];
-  const base = new Date();
-  base.setHours(12, 0, 0, 0);
-  for (let i = 1; i <= count; i += 1) {
-    const d = new Date(base);
-    d.setDate(base.getDate() + i);
-    out.push(d);
-  }
-  return out;
-}
+/** Browse verified profiles; organizers send proposals from their own trip. */
 
 function TrustRow({ guide }: { guide: PublicGuide }) {
   const { t } = useTranslation();
@@ -180,8 +158,6 @@ export default function FindGuidesScreen() {
   const { isLoggedIn, joinTrip, requestedTrips, joinRequestStatuses } = useApp();
 
   const [selectedSnapshot, setSelected] = useState<PublicGuide | null>(null);
-  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
-  const [travelDate, setTravelDate] = useState<Date | null>(null);
   const [checkpointsExpanded, setCheckpointsExpanded] = useState(true);
   const [joinStop, setJoinStop] = useState<TripTimelineStop | null>(null);
   const [joinFromStopId, setJoinFromStopId] = useState<string | null>(null);
@@ -207,13 +183,6 @@ export default function FindGuidesScreen() {
   const tripRequestStatus = tripId ? joinRequestStatuses.get(tripId)?.status : undefined;
   // Booking from here needs the same consent as the trip details sheet.
   const [agreedToTerms, setAgreedToTerms] = useState(false);
-
-  const packagesQuery = useQuery({
-    queryKey: queryKeys.guidePackages(selected?.id ?? ''),
-    queryFn: async (): Promise<GuidePackage[]> => (await apiService.getGuidePackages(selected!.id)) ?? [],
-    enabled: selected !== null,
-  });
-  const packages = packagesQuery.data ?? [];
 
   // Reviews are public, so they load for anyone reading a guide's card.
   const reviewsQuery = useQuery({
@@ -261,41 +230,8 @@ export default function FindGuidesScreen() {
     onError: (e) => toast(errorToastMessage(e, t('findGuides.reviewFailed')), 'error'),
   });
 
-  const booking = useMutation({
-    mutationFn: async (vars: { packageId: string; travelDate: string }) =>
-      apiService.createGuideBooking({ packageId: vars.packageId, travelDate: vars.travelDate }),
-    onSuccess: async () => {
-      toast(t('findGuides.bookingRequested'), 'success');
-      closeSheet();
-      await queryClient.invalidateQueries({ queryKey: queryKeys.myBookings() });
-    },
-    onError: (e) => toast(errorToastMessage(e, t('findGuides.bookingFailed')), 'error'),
-  });
-
-  const openGuide = (guide: PublicGuide) => {
-    setSelected(guide);
-    setSelectedPackageId(null);
-    setTravelDate(null);
-  };
-
-  const closeSheet = () => {
-    setSelected(null);
-    setSelectedPackageId(null);
-    setTravelDate(null);
-  };
-
-  const requestBooking = () => {
-    if (!isLoggedIn) {
-      closeSheet();
-      router.push('/auth');
-      return;
-    }
-    if (!selectedPackageId || !travelDate) return;
-    // The server reads the price off the package; it is never sent from here.
-    booking.mutate({ packageId: selectedPackageId, travelDate: travelDate.toISOString() });
-  };
-
-  const canBook = selectedPackageId !== null && travelDate !== null && !booking.isPending;
+  const openGuide = (guide: PublicGuide) => setSelected(guide);
+  const closeSheet = () => setSelected(null);
 
   const openJoinStop = (stop: TripTimelineStop) => {
     setJoinStop(stop);
@@ -503,84 +439,9 @@ export default function FindGuidesScreen() {
               </View>
             ) : null}
 
-            <Text style={styles.sheetSectionTitle}>{t('findGuides.packages')}</Text>
-
-            {packagesQuery.isPending ? (
-              <Text style={styles.sheetMuted}>{t('findGuides.loadingPackages')}</Text>
-            ) : packagesQuery.isError ? (
-              <Text style={styles.sheetMuted}>{t('findGuides.packagesFailed')}</Text>
-            ) : packages.length === 0 ? (
-              <Text style={styles.sheetMuted}>{t('findGuides.noPackages')}</Text>
-            ) : (
-              packages.map((pkg) => {
-                const isSelected = pkg.id === selectedPackageId;
-                return (
-                  <TouchableOpacity
-                    key={pkg.id}
-                    style={[styles.pkgCard, isSelected && styles.pkgCardSelected]}
-                    onPress={() => setSelectedPackageId(pkg.id)}
-                    activeOpacity={0.85}
-                    accessibilityRole="radio"
-                    accessibilityState={{ selected: isSelected }}
-                    accessibilityLabel={pkg.title}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.pkgTitle}>{pkg.title}</Text>
-                      {pkg.description ? (
-                        <Text style={styles.pkgDesc} numberOfLines={2}>
-                          {pkg.description}
-                        </Text>
-                      ) : null}
-                      <Text style={styles.pkgMeta}>
-                        {t('findGuides.packageDays', { count: pkg.durationDays })}
-                        {pkg.citiesIncluded.length > 0 ? ` · ${pkg.citiesIncluded.join(', ')}` : ''}
-                      </Text>
-                    </View>
-                    <Text style={styles.pkgPrice}>{formatINR(pkg.price)}</Text>
-                  </TouchableOpacity>
-                );
-              })
-            )}
-
-            {selectedPackageId !== null && (
-              <>
-                <Text style={styles.sheetSectionTitle}>{t('findGuides.chooseDate')}</Text>
-                <FlatList
-                  horizontal
-                  data={upcomingDates()}
-                  keyExtractor={(d) => d.toISOString()}
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.dateStrip}
-                  renderItem={({ item }) => {
-                    const isSelected = travelDate?.toDateString() === item.toDateString();
-                    return (
-                      <TouchableOpacity
-                        style={[styles.dateChip, isSelected && styles.dateChipSelected]}
-                        onPress={() => setTravelDate(item)}
-                        accessibilityRole="radio"
-                        accessibilityState={{ selected: isSelected }}
-                        accessibilityLabel={formatDateShort(item.toISOString())}
-                      >
-                        <Text style={[styles.dateChipText, isSelected && styles.dateChipTextSelected]}>
-                          {formatDateShort(item.toISOString())}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  }}
-                />
-              </>
-            )}
-
-            {/* v1 has no payment provider, so this is a request the guide
-                accepts or declines. Nothing here claims money moved. */}
-            <Text style={styles.sheetMuted}>{t('findGuides.requestExplainer')}</Text>
-
-            <Button
-              label={isLoggedIn ? t('findGuides.requestBooking') : t('findGuides.signInToBook')}
-              onPress={requestBooking}
-              disabled={isLoggedIn && !canBook}
-              loading={booking.isPending}
-            />
+            <Text style={styles.sheetSectionTitle}>Organizer proposals</Text>
+            <Text style={styles.sheetMuted}>To invite this guide, open a trip you organize and choose Guides. Select the matching checkpoint and send a proposal. The guide can accept, reject, chat, or suggest a custom rate.</Text>
+            <Button label="Open my organized trips" onPress={() => { closeSheet(); router.push('/group-organizer'); }} />
           </View>
         )}
       </Sheet>

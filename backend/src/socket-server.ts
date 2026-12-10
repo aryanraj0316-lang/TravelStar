@@ -1,4 +1,5 @@
 import { assertCanPost, assertRoomContact, blockedBetween } from './services/content-safety';
+import { acceptedTripGuides } from './services/guide-group';
 import { attachmentId } from './services/chat-attachments';
 import { withLocationLock } from './services/location-privacy';
 import { recordDelivery } from './services/message-status';
@@ -301,7 +302,8 @@ export function createSocketServer(httpServer: HttpServer): Server {
           ? `${sender.profile.firstName} ${sender.profile.lastName}`.trim()
           : (sender?.email?.split('@')[0] ?? 'Member');
         const creatorId = chatRoom?.trip?.creatorId || chatRoom?.inquiryTrip?.creatorId;
-        const senderRole = userId === creatorId ? 'Organizer' : 'Tourist';
+        const guideUsers = chatRoom?.tripId ? await acceptedTripGuides(prisma, chatRoom.tripId) : [];
+        const senderRole = userId === creatorId ? 'Organizer' : guideUsers.some(row => row.guideProfile.userId === userId) ? 'Guide' : 'Tourist';
         const senderAvatar = sender?.profile?.avatarUrl ?? null;
 
         const newMsg = {

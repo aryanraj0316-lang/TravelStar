@@ -17,6 +17,7 @@ import { createTripCoverUploadUrl, ObjectStorageNotConfiguredError } from '../..
 import { sendPushToUsers } from '../../lib/push';
 import { canAccessDemoChatRoom, canAccessDemoComponent, canAccessDemoEntity, demoReviewVisibilityWhere, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 import { requireApprovedGuide } from '../../services/guide-identity';
+import { acceptedTripGuides, removeUnusedGuideGroup } from '../../services/guide-group';
 import { ApiError } from '../../lib/http';
 import { assertGuideAvailable, requestGuideAssignment, revalidateTripAssignments } from '../../services/guide-engagements';
 import { randomUUID } from 'node:crypto';
@@ -523,7 +524,8 @@ router.get('/:id', async (req, res) => {
             .map((g) => ({
             guideProfileId: g.guideProfileId,
             assignmentId: g.id, status: g.status,
-            ...(tokenUserId === t.creatorId || tokenUserId === g.guideProfile.userId ? { amount: g.offeredAmount.toFixed(2), revision: g.revision } : {}),
+            userId: g.guideProfile.userId,
+            ...(tokenUserId === t.creatorId || tokenUserId === g.guideProfile.userId ? { amount: g.offeredAmount.toFixed(2), customAmount: g.customAmount?.toFixed(2) ?? null, revision: g.revision } : {}),
             name: g.guideProfile.user.profile
               ? `${g.guideProfile.user.profile.firstName} ${g.guideProfile.user.profile.lastName}`.trim()
               : 'Guide',
@@ -931,10 +933,12 @@ router.delete('/:id/timeline/:stopId/guide/:guideProfileId', async (req, res) =>
     }
 
     await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Trip" WHERE "id" = ${tripId} FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${guideProfileId} FOR UPDATE`;
       const record = await tx.tripTimelineStopGuide.findUnique({ where: { tripTimelineStopId_guideProfileId: { tripTimelineStopId: stopId, guideProfileId } } });
       if (!record) throw new ApiError(404, 'NOT_FOUND', 'Guide request not found.');
-      await tx.tripTimelineStopGuide.updateMany({ where: { tripTimelineStopId: stopId, guideProfileId }, data: { status: 'CANCELLED', revision: randomUUID() } });
+      await tx.tripTimelineStopGuide.updateMany({ where: { tripTimelineStopId: stopId, guideProfileId }, data: { status: 'CANCELLED', customAmount: null, revision: randomUUID() } });
+      await removeUnusedGuideGroup(tx, tripId, guide.userId);
       await tx.notification.create({ data: { userId: guide.userId, tripId, guideAssignmentId: record.id, type: 'TRIP', title: 'Guide request cancelled', content: 'The organizer cancelled a guide request or assignment. Open the guide portal for details.', time: 'Just now' } });
     });
 
@@ -1406,11 +1410,13 @@ router.get('/:id/members', async (req, res) => {
 
     const organizer = trip.creatorId === callerId;
     const member = trip.members.some((entry) => entry.userId === callerId);
+    const assignedGuides = req.query.includeGuides === 'true' ? await acceptedTripGuides(prisma, id) : [];
+    const guideParticipant = assignedGuides.some(row => row.guideProfile.userId === callerId);
     const awaitingAllocation = !organizer && !member && await prisma.joinRequest.findFirst({
       where: { tripId: id, userId: callerId, status: { in: ['PAYMENT_COMPLETED', 'ALLOCATION_PENDING'] } },
       select: { id: true },
     });
-    if (!organizer && !member && !awaitingAllocation) {
+    if (!organizer && !member && !awaitingAllocation && !guideParticipant) {
       return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'The roster is available to people booked on this trip.' } });
     }
 
@@ -1513,7 +1519,22 @@ router.get('/:id/members', async (req, res) => {
       }));
     });
 
-    const participants = [creatorItem, ...memberItems, ...companionItems];
+    const guideUsers = new Set<string>();
+    const guideItems = [];
+    for (const row of assignedGuides) {
+      const userId = row.guideProfile.userId;
+      if (userId === trip.creatorId || guideUsers.has(userId) || hiddenRosterUsers.has(userId) ||
+          !(await canAccessDemoEntity('GUIDE', row.guideProfileId, callerId, isDemoAdministrator(req)))) continue;
+      guideUsers.add(userId);
+      const existing = memberItems.find(item => item.userId === userId);
+      if (existing) continue;
+      const user = await prisma.user.findUnique({ where: { id: userId }, include: { profile: true } });
+      if (!user) continue;
+      guideItems.push({ id: `guide-${userId}`, userId, name: user.profile ? `${user.profile.firstName} ${user.profile.lastName}`.trim() : 'Guide',
+        avatar: user.profile?.avatarUrl ?? null, isCreator: false, isGuide: true, checkedIn: null, roomAllocated: null, seatAllocated: null,
+        partySize: 0, isPendingCompanion: false, companionOf: null });
+    }
+    const participants = [creatorItem, ...memberItems.map(item => ({ ...item, isGuide: guideUsers.has(item.userId) })), ...companionItems, ...guideItems];
     return res.status(200).json({ ok: true, data: participants });
   } catch (err) {
     logger.error('[Trips] Get trip members error:', err);

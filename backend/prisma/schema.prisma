@@ -360,8 +360,8 @@ model Profile {
   rating           Float    @default(5.0)
 
   // Guide identity review uses a separate encrypted, access-controlled
-  // GuideIdentityVerification record. Full Aadhaar numbers are not collected;
-  // applicants provide masked documents and only the last four digits.
+  // GuideIdentityVerification record. Full numbers are encrypted there;
+  // only last-four metadata is retained on expiry.
 
   // Master switch, then per-category opt-outs (docs/REMEDIATION.md §8.18).
   // The categories mirror NotificationType; a push is sent only when the
@@ -937,6 +937,8 @@ enum GuideAssignmentStatus {
 }
 
 model TripTimelineStopGuide {
+  proposalChat ChatRoom?
+  customAmount Decimal? @db.Decimal(12, 2)
   status GuideAssignmentStatus @default(NEEDS_REVIEW)
   revision String @default(uuid())
   offeredAmount Decimal @default(0) @db.Decimal(12, 2)
@@ -1084,6 +1086,8 @@ model Transaction {
 }
 
 model ChatRoom {
+  guideAssignmentId String? @unique
+  guideAssignment TripTimelineStopGuide? @relation(fields: [guideAssignmentId], references: [id], onDelete: Cascade)
   id        String           @id @default(uuid())
   name      String? // Dynamic name or specific name for groups
   isGroup   Boolean          @default(false)
@@ -1150,6 +1154,8 @@ model MediaErasureJob {
 }
 
 model ChatRoomMember {
+  /// Access granted by a guide assignment, not a paid traveller seat.
+  guideOnly Boolean @default(false)
   id         String   @id @default(uuid())
   chatRoomId String
   chatRoom   ChatRoom @relation(fields: [chatRoomId], references: [id], onDelete: Cascade)
