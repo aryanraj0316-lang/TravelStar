@@ -167,7 +167,7 @@ router.post('/join-request', async (req, res) => {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
     }
     const trip = await prisma.trip.findUnique({ where: { id: tripId } });
-    if (!trip || trip.status === 'CANCELLED') {
+    if (!trip || trip.archivedAt || trip.status === 'CANCELLED') {
       return res.status(404).json({ ok: false, error: { code: 'TRIP_NOT_FOUND', message: 'Trip not found.' } });
     }
     if (!(await canAccessDemoEntity('TRIP', tripId, userId, isDemoAdministrator(req))) ||

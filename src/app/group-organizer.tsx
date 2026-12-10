@@ -591,7 +591,6 @@ export default function GroupOrganizerScreen() {
     // A beat for the new row to lay out before scrolling to it.
     setTimeout(() => inquiryScrollRef.current?.scrollToEnd({ animated }), 60);
   }, []);
-  const [publicGuides, setPublicGuides] = useState<PublicGuide[]>([]);
   // Which guides' declared service zones actually cover this trip's route.
   const [routeMatches, setRouteMatches] = useState<TripGuideMatches | null>(null);
   const [guidesLoading, setGuidesLoading] = useState(false);
@@ -1099,6 +1098,7 @@ export default function GroupOrganizerScreen() {
       const target = myTrips.find((t: Trip) => t.id === params.tripId);
       if (target) {
         setSelectedCreation(target);
+        if (params.subTab === 'guides') setCreationSubTab('checkpoints');
         setActiveTab('console');
       }
     }
@@ -1800,22 +1800,11 @@ export default function GroupOrganizerScreen() {
     }
   }, [activeInquiryChat, inquiryReplyText, sendingInquiryReply, profile, fetchTripInquiriesForTrip, fetchAllQuestions, markChatAsSeen]);
 
-  const fetchPublicGuides = useCallback(() => {
-    setGuidesLoading(true);
-    apiService
-      .getPublicGuides()
-      .then((data) => {
-        setPublicGuides(data ?? []);
-      })
-      .catch((e) => logger.warn('Failed to fetch public guides:', e))
-      .finally(() => setGuidesLoading(false));
-  }, []);
-
   const openGuidePicker = (stopId: string) => {
     setGuidePickerStopId(stopId);
-    fetchPublicGuides();
-    // Guides who actually work this route are surfaced first; the full list
-    // stays available underneath so the organizer is never boxed in by it.
+    setRouteMatches(null);
+    setGuidesLoading(true);
+    // Only matching guides are offered; the backend rechecks on assignment.
     if (selectedCreation) {
       apiService
         .getMatchingGuides(selectedCreation.id)
@@ -1823,22 +1812,26 @@ export default function GroupOrganizerScreen() {
         .catch((e) => {
           logger.warn('Failed to fetch route-matching guides:', e);
           setRouteMatches(null);
-        });
+          toast('Could not load matching guides. Close and retry.', 'error');
+        }).finally(() => setGuidesLoading(false));
     }
   };
 
-  const handleAssignGuide = async (stopId: string, guide: PublicGuide) => {
+  const handleAssignGuide = async (stopId: string, guide: Pick<PublicGuide, 'id' | 'name' | 'dailyRate'>) => {
     if (!selectedCreation) return;
+    const stop = timelineStops.find(row => row.id === stopId);
+    const amount = Number(guide.dailyRate) * Math.max(1, stop?.stayDays ?? 1);
+    if (!await confirm({ title: 'Request this guide?', message: `${guide.name} · ${stop?.city ?? ''}\nFee offer: ${formatINR(amount)} (${Math.max(1, stop?.stayDays ?? 1)} day(s) at the listed daily rate).\nThe guide must accept the fee and trip dates before this becomes an assignment. This action does not collect payment.`, confirmLabel: 'Send guide request' })) return;
     const key = `${stopId}:${guide.id}`;
     setAssigningGuideKey(key);
     try {
-      await apiService.assignCheckpointGuide(selectedCreation.id, stopId, guide.id);
-      toast(t('groupOrganizer.guideAssigned', { name: guide.name || t('groupOrganizer.unnamedGuide') }), 'success');
+      await apiService.assignCheckpointGuide(selectedCreation.id, stopId, guide.id, undefined, amount);
+      toast('Guide request sent. Awaiting acceptance of the dates and fee.', 'success');
       setGuidePickerStopId(null);
       void fetchTripTimeline(selectedCreation.id);
     } catch (e) {
       logger.warn('Failed to assign checkpoint guide:', e);
-      toast(t('groupOrganizer.guideAssignFailed'), 'error');
+      toast(errorToastMessage(e, t('groupOrganizer.guideAssignFailed')), 'error');
     } finally {
       setAssigningGuideKey(null);
     }
@@ -4024,6 +4017,7 @@ export default function GroupOrganizerScreen() {
                                     <View key={g.guideProfileId} style={styles.assignedGuideChip}>
                                       <View style={{ flex: 1 }}>
                                         <Text style={styles.assignedGuideName}>{g.name}</Text>
+                                        <Text style={styles.memberNoMetaText}>{(g.status ?? 'NEEDS_REVIEW').replaceAll('_', ' ')}{g.amount ? ` · Fee ${formatINR(g.amount)}` : ''}</Text>
                                         {g.note ? (
                                           <Text style={styles.memberNoMetaText}>{g.note}</Text>
                                         ) : null}
@@ -4058,8 +4052,8 @@ export default function GroupOrganizerScreen() {
                   >
                     {guidesLoading ? (
                       <ActivityIndicator color={C.blue} style={{ marginVertical: 20 }} />
-                    ) : publicGuides.length === 0 ? (
-                      <Text style={styles.emptyMembersSub}>{t('groupOrganizer.noGuidesAvailable')}</Text>
+                    ) : !routeMatches?.guides.some(g => !!guidePickerStopId && g.coveredStopIds.includes(guidePickerStopId)) ? (
+                      <Text style={styles.emptyMembersSub}>No verified guides have declared coverage for this stop.</Text>
                     ) : (
                       <View style={{ gap: 8 }}>
                         {(() => {
@@ -4070,7 +4064,7 @@ export default function GroupOrganizerScreen() {
 
                           // Guides whose zones cover this checkpoint first,
                           // then whole-route guides, then everyone else.
-                          return [...publicGuides].sort((a, b) => {
+                          return (routeMatches?.guides ?? []).map(guide => ({ ...guide, id: guide.guideProfileId })).filter(guide => coversThisStop(guide.id)).sort((a, b) => {
                             const aCovers = coversThisStop(a.id) ? 2 : matchForGuide(a.id) ? 1 : 0;
                             const bCovers = coversThisStop(b.id) ? 2 : matchForGuide(b.id) ? 1 : 0;
                             return bCovers - aCovers;
@@ -4079,7 +4073,7 @@ export default function GroupOrganizerScreen() {
                           const pickKey = `${guidePickerStopId}:${guide.id}`;
                           const alreadyAssigned = timelineStops
                             .find((s) => s.id === guidePickerStopId)
-                            ?.assignedGuides.some((g) => g.guideProfileId === guide.id);
+                            ?.assignedGuides.some((g) => g.guideProfileId === guide.id && ['PENDING', 'ACCEPTED'].includes(g.status ?? 'NEEDS_REVIEW'));
                           const match = routeMatches?.guides.find((m) => m.guideProfileId === guide.id) ?? null;
                           const coversThisStop = !!guidePickerStopId && !!match?.coveredStopIds.includes(guidePickerStopId);
                           return (

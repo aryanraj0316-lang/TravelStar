@@ -18,6 +18,9 @@ import { sendPushToUsers } from '../../lib/push';
 import { canAccessDemoChatRoom, canAccessDemoComponent, canAccessDemoEntity, demoReviewVisibilityWhere, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 import { requireApprovedGuide } from '../../services/guide-identity';
 import { ApiError } from '../../lib/http';
+import { assertGuideAvailable, requestGuideAssignment, revalidateTripAssignments } from '../../services/guide-engagements';
+import { randomUUID } from 'node:crypto';
+import { guidePlaceId } from '../../services/guide-places';
 
 const router = Router();
 
@@ -466,6 +469,7 @@ router.get('/:id', async (req, res) => {
   // Public browse route — anonymous callers get isMyTrip: false.
   const tokenUserId = req.user?.id ?? null;
   try {
+    await prisma.$transaction(tx => revalidateTripAssignments(tx, id));
     // The route timeline and packing checklist ride along on the detail
     // response, not the list one: someone deciding whether to join needs
     // the full picture (how long at each stop, how they travel between
@@ -507,6 +511,7 @@ router.get('/:id', async (req, res) => {
           id: s.id,
           order: s.order,
           city: s.city,
+            placeId: s.placeId ?? guidePlaceId(s.city),
           stayDays: s.stayDays,
           transitTimeMinutes: s.transitTimeMinutes,
           transitMode: s.transitMode,
@@ -514,9 +519,11 @@ router.get('/:id', async (req, res) => {
           latitude: s.latitude,
           longitude: s.longitude,
           assignedGuides: s.assignedGuides
-            .filter((g) => canSeeGuides && !hiddenGuideIds.has(g.guideProfileId) && !hiddenGuideUserIds.has(g.guideProfile.userId))
+            .filter((g) => canSeeGuides && (g.status === 'ACCEPTED' || tokenUserId === t.creatorId || tokenUserId === g.guideProfile.userId) && !hiddenGuideIds.has(g.guideProfileId) && !hiddenGuideUserIds.has(g.guideProfile.userId))
             .map((g) => ({
             guideProfileId: g.guideProfileId,
+            assignmentId: g.id, status: g.status,
+            ...(tokenUserId === t.creatorId || tokenUserId === g.guideProfile.userId ? { amount: g.offeredAmount.toFixed(2), revision: g.revision } : {}),
             name: g.guideProfile.user.profile
               ? `${g.guideProfile.user.profile.firstName} ${g.guideProfile.user.profile.lastName}`.trim()
               : 'Guide',
@@ -577,6 +584,15 @@ router.get('/:id/matching-guides', async (req, res) => {
         demoReviewVisibilityWhere(userId, admin),
       ]);
       guides = await findGuidesForRoute(route.waypoints, { hiddenGuideIds, hiddenUserIds, reviewWhere });
+      const tripWindow = await prisma.trip.findUnique({ where: { id: parsedParams.data.id }, select: { startDate: true, endDate: true, archivedAt: true } });
+      const available: typeof guides = [];
+      if (tripWindow && !tripWindow.archivedAt) for (const guide of guides) {
+        try {
+          await prisma.$transaction(async tx => { await requireApprovedGuide(tx, guide.guideProfileId); await assertGuideAvailable(tx, guide.guideProfileId, tripWindow.startDate, tripWindow.endDate, parsedParams.data.id); });
+          available.push(guide);
+        } catch (error) { if (!(error instanceof ApiError && error.statusCode === 409)) throw error; }
+      }
+      guides = available;
     }
 
     return res.status(200).json({
@@ -586,6 +602,7 @@ router.get('/:id/matching-guides', async (req, res) => {
           stopId: w.stopId,
           order: w.order,
           city: w.city,
+          placeId: guidePlaceId(w.city),
           latitude: w.coords.lat,
           longitude: w.coords.lng,
         })),
@@ -824,6 +841,7 @@ router.get('/mine/payment-summaries', async (req, res) => {
 
 const assignGuideSchema = z.object({
   guideProfileId: z.string().uuid(),
+  amount: z.number().nonnegative().max(10_000_000).optional(),
   note: z.string().trim().max(500).optional(),
 });
 
@@ -870,14 +888,12 @@ router.post('/:id/timeline/:stopId/guide', async (req, res) => {
     }
 
     const assignment = await prisma.$transaction(async tx => {
-      await requireApprovedGuide(tx, guideProfileId);
-      return tx.tripTimelineStopGuide.upsert({
-        where: { tripTimelineStopId_guideProfileId: { tripTimelineStopId: stopId, guideProfileId } },
-        create: { tripTimelineStopId: stopId, guideProfileId, note: note ?? null },
-        update: { note: note ?? null },
-      });
-    });
+      const result = await requestGuideAssignment(tx, tripId, stopId, guideProfileId, bodyParsed.data.amount, note);
+      await tx.notification.create({ data: { userId: guide.userId, tripId, guideAssignmentId: result.id, type: 'TRIP', title: 'Guide request received', content: 'An organizer sent a guide request. Open the guide portal to review the dates and fee, then accept or decline.', time: 'Just now' } });
+      return result;
+    }, { isolationLevel: 'Serializable' });
 
+    await sendPushToUsers([guide.userId], 'TRIP', { title: 'Guide request received', body: 'Review the dates and fee in your guide portal.', data: { screen: 'travel-guide', tripId, guideAssignmentId: assignment.id } });
     return res.status(201).json({ ok: true, data: assignment });
   } catch (err) {
     if (err instanceof ApiError) throw err;
@@ -914,8 +930,12 @@ router.delete('/:id/timeline/:stopId/guide/:guideProfileId', async (req, res) =>
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Guide not found.' } });
     }
 
-    await prisma.tripTimelineStopGuide.deleteMany({
-      where: { tripTimelineStopId: stopId, guideProfileId },
+    await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${guideProfileId} FOR UPDATE`;
+      const record = await tx.tripTimelineStopGuide.findUnique({ where: { tripTimelineStopId_guideProfileId: { tripTimelineStopId: stopId, guideProfileId } } });
+      if (!record) throw new ApiError(404, 'NOT_FOUND', 'Guide request not found.');
+      await tx.tripTimelineStopGuide.updateMany({ where: { tripTimelineStopId: stopId, guideProfileId }, data: { status: 'CANCELLED', revision: randomUUID() } });
+      await tx.notification.create({ data: { userId: guide.userId, tripId, guideAssignmentId: record.id, type: 'TRIP', title: 'Guide request cancelled', content: 'The organizer cancelled a guide request or assignment. Open the guide portal for details.', time: 'Just now' } });
     });
 
     return res.status(200).json({ ok: true, data: { message: 'Guide unassigned from checkpoint.' } });
@@ -1066,6 +1086,7 @@ router.post('/', async (req, res) => {
             tripId: trip.id,
             order: index,
             city: stop.city,
+            placeId: guidePlaceId(stop.city),
             stayDays: stop.stayDays,
             // The first stop has no inbound leg, so it carries no transit
             // details no matter what the client sent.

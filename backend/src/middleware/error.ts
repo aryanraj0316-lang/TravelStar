@@ -22,6 +22,7 @@ function fromKnownError(err: unknown): { statusCode: number; code: ApiErrorCode;
     };
   }
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    if (err.code === 'P2034') return { statusCode: 409, code: 'CONFLICT', message: 'This record changed in another request. Refresh and try again.' };
     if (err.code === 'P2025') return { statusCode: 404, code: 'NOT_FOUND', message: 'Resource not found.' };
     if (err.code === 'P2002') return { statusCode: 409, code: 'CONFLICT', message: 'Resource already exists.' };
   }

@@ -563,6 +563,11 @@ export default function NotificationsScreen() {
       }
     }
 
+    if (n.guideAssignmentId) {
+      if (/guide request (received|cancelled|needs review)/i.test(n.title)) router.push('/travel-guide');
+      else router.push({ pathname: '/group-organizer', params: { tripId: n.tripId ?? '', subTab: 'guides' } });
+      return;
+    }
     if (n.chatRoomId) {
       setActiveRoomId(n.chatRoomId);
       router.navigate('/chat');

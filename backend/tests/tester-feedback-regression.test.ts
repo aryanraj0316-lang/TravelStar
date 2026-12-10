@@ -12,14 +12,14 @@ jest.mock('../src/lib/auth-context', () => ({ requireUserId: () => 'owner', isAd
 
 jest.mock('../src/services/db', () => ({ __esModule: true, default: {
   demoEntity: { findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null) },
-  guideProfile: { findUnique: jest.fn().mockResolvedValue(null) },
+  guideProfile: { findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null) },
   travelStory: { findMany: jest.fn(), findUnique: jest.fn() },
   guideReel: { findMany: jest.fn() },
   review: { findMany: jest.fn() },
   user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([{ id: 'owner' }]) },
   storyView: { findMany: jest.fn(), count: jest.fn() },
   storyLike: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(), groupBy: jest.fn().mockResolvedValue([]) },
-  trip: { findUnique: jest.fn(), update: jest.fn() },
+  trip: { findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn(), update: jest.fn() },
   $queryRaw: jest.fn(),
   $transaction: jest.fn(),
 } }));

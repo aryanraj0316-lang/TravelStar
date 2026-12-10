@@ -10,6 +10,7 @@ import { hasGuideBookingEnded } from '../../services/guide-reviews';
 import { buildPage, cursorFilter, cursorPageQuerySchema, takeWithLookahead } from '../../lib/pagination';
 import { canAccessDemoComponent, canAccessDemoEntity, emitDemoAwareUserEvent, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 import { requireApprovedGuide } from '../../services/guide-identity';
+import { assertGuideAvailable } from '../../services/guide-engagements';
 
 const router = Router();
 
@@ -36,7 +37,12 @@ router.param('id', (req, res, next, id) => {
 
 async function createGuideBooking(data: Prisma.BookingUncheckedCreateInput & { guideProfileId: string; travelDate: Date; endDate?: Date | null }) {
   return prisma.$transaction(async (tx) => {
+    if (data.tripId) {
+      await tx.$queryRaw`SELECT "id" FROM "Trip" WHERE "id" = ${data.tripId} FOR UPDATE`;
+      if ((await tx.trip.findUnique({ where: { id: data.tripId }, select: { archivedAt: true } }))?.archivedAt) throw new ApiError(409, 'CONFLICT', 'This trip is archived and cannot accept new guide bookings.');
+    }
     await requireApprovedGuide(tx, data.guideProfileId);
+    await assertGuideAvailable(tx, data.guideProfileId, data.travelDate, data.endDate ?? data.travelDate, data.tripId);
     const clash = await tx.booking.findFirst({ where: {
       guideProfileId: data.guideProfileId,
       travelDate: { lte: data.endDate ?? data.travelDate },
@@ -534,11 +540,16 @@ router.post('/:id/status', async (req, res) => {
     }
 
     const updated = await prisma.$transaction(async (tx) => {
+      if (status === 'CONFIRMED' && booking.tripId) {
+        await tx.$queryRaw`SELECT "id" FROM "Trip" WHERE "id" = ${booking.tripId} FOR UPDATE`;
+        if ((await tx.trip.findUnique({ where: { id: booking.tripId }, select: { archivedAt: true } }))?.archivedAt) throw new ApiError(409, 'CONFLICT', 'This trip is archived.');
+      }
       if (booking.guideProfileId) {
         if (status === 'CONFIRMED') await requireApprovedGuide(tx, booking.guideProfileId);
         else await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${booking.guideProfileId} FOR UPDATE`;
       }
       if (status === 'CONFIRMED' && booking.guideProfileId) {
+        await assertGuideAvailable(tx, booking.guideProfileId, booking.travelDate, booking.endDate ?? booking.travelDate, booking.tripId);
         const clash = await tx.booking.findFirst({ where: {
           id: { not: booking.id }, guideProfileId: booking.guideProfileId, status: 'CONFIRMED',
           travelDate: { lte: booking.endDate ?? booking.travelDate },

@@ -267,12 +267,16 @@ export type TransitMode = 'CAB' | 'TRAIN' | 'FLIGHT' | 'BUS';
  * the stop without stay/transit detail rather than inventing any.
  */
 export interface TripTimelineStopGuide {
+  assignmentId?: string;
+  status?: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'CANCELLED' | 'NEEDS_REVIEW';
+  amount?: string;
   guideProfileId: string;
   name: string;
   note: string | null;
 }
 
 export interface TripTimelineStop {
+  placeId?: string | null;
   /** Checkpoint id — anchors Family Connect Midway's stop picker, the
    *  join-request fromStopId/toStopId pair, and per-checkpoint guide
    *  assignment. This stop IS the "checkpoint" throughout the app. */
@@ -350,6 +354,8 @@ export type ManualPayoutAction =
 export type PaymentAdminFilter = 'ALL' | 'NEW' | 'OPEN_PAYOUTS' | 'SENT' | 'RECEIVED' | 'REFUNDED' | 'UNCAPTURED';
 
 export type DemoEntityType = 'TRIP' | 'USER' | 'GUIDE' | 'TRIP_BOOKING' | 'GUIDE_BOOKING' | 'DESTINATION' | 'STORY' | 'APP_COMPONENT';
+export type AdminDeletionType = Exclude<DemoEntityType, 'APP_COMPONENT'>;
+export type AdminDeletionPreview = { entityType: AdminDeletionType; entityId: string; title: string; impact: string[]; blockers: string[]; canDelete: boolean; confirmation: string; ticket: string | null; actionLabel?: string };
 export interface DemoUserOption { id: string; name: string; email: string | null; phoneNumber: string | null; avatarUrl: string | null }
 export interface AdminDemoAccess {
   entityType: DemoEntityType; entityId: string; demoMode: boolean; updatedAt: string | null; users: DemoUserOption[];
@@ -650,6 +656,11 @@ async function requestEnvelope<T>(
       const code: ApiErrorCode = json?.error?.code ?? 'UNKNOWN';
       const message: string = json?.error?.message ?? `Request failed (${res.status}).`;
       logger.warn(`[API] ${method} ${endpoint} -> ${res.status} ${code} (request ${requestId})`);
+      if (code === 'ACCOUNT_SUSPENDED' && isolatedToken === undefined) {
+        await clearTokens();
+        eventBus.emit('sessionExpired', undefined);
+        throw new ApiError(code, message, res.status, json?.error?.details, requestId);
+      }
 
       // A valid, unexpired token whose account no longer exists server-side
       // (the account was deleted, or the database was reset) — every
@@ -926,10 +937,10 @@ export const apiService = {
 
   // Organizer-only: offer a specific guide at a specific checkpoint
   // (TripTimelineStop). See backend/src/api/routes/trips.ts.
-  async assignCheckpointGuide(tripId: string, stopId: string, guideProfileId: string, note?: string): Promise<unknown> {
+  async assignCheckpointGuide(tripId: string, stopId: string, guideProfileId: string, note?: string, amount?: number): Promise<unknown> {
     return request(`/trips/${tripId}/timeline/${stopId}/guide`, {
       method: 'POST',
-      body: JSON.stringify({ guideProfileId, note }),
+      body: JSON.stringify({ guideProfileId, note, amount }), noRetry: true,
     });
   },
 
@@ -1439,6 +1450,23 @@ export const apiService = {
 
   async getAdminGuideIdentity(token: string, guideId: string): Promise<import('@/types/api').AdminGuideIdentity | null> {
     return request(`/payouts/admin/guides/${guideId}/identity`, { isolatedToken: token });
+  },
+
+  async previewAdminDeletion(token: string, type: AdminDeletionType, id: string): Promise<AdminDeletionPreview | null> {
+    return request(`/payouts/admin/delete/${type}/${id}/preview`, { isolatedToken: token, method: 'POST', noRetry: true });
+  },
+  async previewAdminLifecycle(token: string, type: AdminDeletionType, id: string): Promise<AdminDeletionPreview | null> {
+    return request(`/payouts/admin/delete/lifecycle/${type}/${id}/preview`, { isolatedToken: token, method: 'POST', noRetry: true });
+  },
+  async confirmAdminLifecycle(token: string, type: AdminDeletionType, id: string, data: { ticket: string; confirmation: string; password: string }): Promise<{ deleted: boolean } | null> {
+    return request(`/payouts/admin/delete/lifecycle/${type}/${id}/confirm`, { isolatedToken: token, method: 'POST', noRetry: true, body: JSON.stringify(data) });
+  },
+  async getGuidePlaceCatalog(): Promise<{ id: string; name: string; state: string }[]> { return request('/guides/places'); },
+  async updateMyGuidePlaces(places: string[]): Promise<unknown> { return request('/guides/profile/places', { method: 'PUT', noRetry: true, body: JSON.stringify({ places }) }); },
+  async getGuideAssignments(): Promise<import('@/types/api').GuideAssignment[]> { return request('/guides/assignments'); },
+  async decideGuideAssignment(id: string, revision: string, decision: 'ACCEPTED' | 'DECLINED'): Promise<unknown> { return request(`/guides/assignments/${id}/decision`, { method: 'POST', noRetry: true, body: JSON.stringify({ revision, decision }) }); },
+  async confirmAdminDeletion(token: string, type: AdminDeletionType, id: string, data: { ticket: string; confirmation: string; password: string }): Promise<{ deleted: boolean } | null> {
+    return request(`/payouts/admin/delete/${type}/${id}/confirm`, { isolatedToken: token, method: 'POST', noRetry: true, body: JSON.stringify(data) });
   },
 
   async rejectAdminGuideIdentity(token: string, guideId: string, expectedIdentityRevision: string, reason: 'UNMASKED_ID' | 'UNCLEAR' | 'MISMATCH' | 'OTHER'): Promise<unknown> {

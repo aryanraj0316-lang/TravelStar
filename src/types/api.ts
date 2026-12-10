@@ -60,6 +60,7 @@ export interface AppNotification {
   unread: boolean;
   chatRoomId?: string | null;
   tripId?: string | null;
+  guideAssignmentId?: string | null;
   /** Set on PAYMENT_REQUIRED — the request the payment screen collects for. */
   joinRequestId?: string | null;
   category?: NotificationCategory | null;
@@ -583,6 +584,8 @@ export type UploadImageContentType = 'image/jpeg' | 'image/png' | 'image/webp';
 export type VerificationStatus = 'PENDING' | 'VERIFIED' | 'REJECTED';
 
 export interface GuideProfile {
+  archivedAt?: string | null;
+  expertisePlaceIds?: string[];
   identitySubmittedAt: string | null;
   id: string;
   userId: string;
@@ -756,6 +759,7 @@ export interface PublicGuide {
   expertise: string[];
   experienceYears: number;
 }
+export interface GuideAssignment { id: string; revision: string; status: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'CANCELLED' | 'NEEDS_REVIEW'; amount: string; city: string; note: string | null; trip: { id: string; name: string; startDate: string; endDate: string } }
 
 // ── Guide bookings ─────────────────────────────────────────────────
 // v1 has no payment provider, so a booking is a request the guide accepts

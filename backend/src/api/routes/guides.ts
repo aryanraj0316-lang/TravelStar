@@ -17,8 +17,54 @@ import {
 } from '../../services/guide-reviews';
 import { canAccessDemoComponent, canAccessDemoEntity, demoReviewVisibilityWhere, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 import { decryptGuideIdentity, encryptGuideIdentity, guideIdentitySchema, identityRecord } from '../../services/guide-identity';
+import { requireApprovedGuide } from '../../services/guide-identity';
+import { canonicalGuidePlaces, guidePlaces } from '../../services/guide-places';
+import { decideGuideAssignment, revalidateGuideAssignments } from '../../services/guide-engagements';
+import { ApiError } from '../../lib/http';
 
 const router = Router();
+
+router.get('/places', (_req, res) => res.json({ ok: true, data: guidePlaces }));
+router.put('/profile/places', async (req, res) => {
+  const input = z.object({ places: z.array(z.string().trim().min(1).max(120)).min(1).max(50) }).parse(req.body);
+  const userId = requireUserId(req);
+  const own = await prisma.guideProfile.findUnique({ where: { userId } });
+  if (!own) throw new ApiError(404, 'NOT_FOUND', 'Guide profile not found.');
+  const result = await prisma.$transaction(async tx => {
+    await requireApprovedGuide(tx, own.id);
+    const updated = await tx.guideProfile.update({ where: { id: own.id }, data: { expertisePlaces: input.places, expertisePlaceIds: canonicalGuidePlaces(input.places) } });
+    await revalidateGuideAssignments(tx, own.id);
+    return updated;
+  }, { isolationLevel: 'Serializable' });
+  return res.json({ ok: true, data: result });
+});
+router.get('/assignments', async (req, res) => {
+  const userId = requireUserId(req);
+  const guide = await prisma.guideProfile.findUnique({ where: { userId }, select: { id: true } });
+  if (!guide) return res.json({ ok: true, data: [] });
+  const rows = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${guide.id} FOR UPDATE`;
+    await revalidateGuideAssignments(tx, guide.id);
+    return tx.tripTimelineStopGuide.findMany({ where: { guideProfileId: guide.id }, orderBy: { updatedAt: 'desc' }, take: 100, include: { tripTimelineStop: { include: { trip: { select: { id: true, name: true, startDate: true, endDate: true, creatorId: true } } } } } });
+  });
+  const visible = [];
+  for (const row of rows) if (await canAccessDemoEntity('TRIP', row.tripTimelineStop.tripId, userId, isDemoAdministrator(req)) && await canAccessDemoEntity('USER', row.tripTimelineStop.trip.creatorId, userId, isDemoAdministrator(req))) visible.push({ id: row.id, revision: row.revision, status: row.status, amount: row.offeredAmount.toFixed(2), note: row.note, city: row.tripTimelineStop.city, trip: row.tripTimelineStop.trip });
+  return res.set('Cache-Control', 'no-store').json({ ok: true, data: visible });
+});
+router.post('/assignments/:assignmentId/decision', async (req, res) => {
+  const assignmentId = z.string().uuid().parse(req.params.assignmentId);
+  const input = z.object({ revision: z.string().uuid(), decision: z.enum(['ACCEPTED', 'DECLINED']) }).parse(req.body);
+  const userId = requireUserId(req);
+  const record = await prisma.tripTimelineStopGuide.findUnique({ where: { id: assignmentId }, include: { tripTimelineStop: { include: { trip: true } }, guideProfile: true } });
+  if (!record || record.guideProfile.userId !== userId || !(await canAccessDemoEntity('TRIP', record.tripTimelineStop.tripId, userId, isDemoAdministrator(req)))) throw new ApiError(404, 'NOT_FOUND', 'Guide request not found.');
+  const result = await prisma.$transaction(async tx => {
+    const updated = await decideGuideAssignment(tx, assignmentId, userId, input.revision, input.decision);
+    await tx.notification.create({ data: { userId: record.tripTimelineStop.trip.creatorId, tripId: record.tripTimelineStop.tripId, guideAssignmentId: assignmentId, type: 'TRIP', title: input.decision === 'ACCEPTED' ? 'Guide request accepted' : 'Guide request declined', content: input.decision === 'ACCEPTED' ? 'Your guide accepted the displayed fee and trip dates. Open Guides to view the assignment.' : 'Your guide declined this request. You can request another available guide.', time: 'Just now' } });
+    return updated;
+  }, { isolationLevel: 'Serializable' });
+  await sendPushToUsers([record.tripTimelineStop.trip.creatorId], 'TRIP', { title: input.decision === 'ACCEPTED' ? 'Guide request accepted' : 'Guide request declined', body: 'Open the organizer portal to review your guide request.', data: { screen: 'group-organizer', tripId: record.tripTimelineStop.tripId, guideAssignmentId: assignmentId } });
+  return res.json({ ok: true, data: result });
+});
 
 router.param('id', (req, res, next, id) => {
   void (async () => {
@@ -82,7 +128,7 @@ async function assertOwnsGuideProfile(
 ): Promise<boolean> {
   const guide = await prisma.guideProfile.findUnique({
     where: { id: guideProfileId },
-    select: { userId: true, identitySubmittedAt: true, verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true },
+    select: { archivedAt: true, userId: true, identitySubmittedAt: true, verifiedStatus: true, licenseNumber: true, licenseReviewStatus: true },
   });
 
   if (!guide) {
@@ -99,7 +145,7 @@ async function assertOwnsGuideProfile(
     return false;
   }
 
-  if ((!guide.identitySubmittedAt || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) && !isAdmin(req)) {
+  if ((guide.archivedAt || !guide.identitySubmittedAt || guide.verifiedStatus !== 'VERIFIED' || (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')) && !isAdmin(req)) {
     res
       .status(403)
       .json({ ok: false, error: { code: 'GUIDE_REVIEW_PENDING', message: 'Guide tools are available after admin approval.' } });
@@ -276,6 +322,7 @@ router.post('/profile', async (req, res) => {
       data: {
         userId,
         experienceYears, expertisePlaces, languagesSpoken, hourlyRate, dailyRate,
+        expertisePlaceIds: canonicalGuidePlaces(expertisePlaces),
         licenseNumber: licenseNumber ?? null,
         licenseReviewStatus: licenseNumber ? 'PENDING' : 'NOT_PROVIDED',
         identitySubmittedAt: new Date(),
@@ -819,9 +866,12 @@ router.post('/:id/service-zones', async (req, res) => {
   try {
     if (!(await assertOwnsGuideProfile(req, res, id!))) return;
 
-    const zone = await prisma.guideServiceZone.create({
-      data: { guideProfileId: id!, ...parsed.data },
-    });
+    const zone = await prisma.$transaction(async tx => {
+      await requireApprovedGuide(tx, id!);
+      const created = await tx.guideServiceZone.create({ data: { guideProfileId: id!, ...parsed.data } });
+      await revalidateGuideAssignments(tx, id!);
+      return created;
+    }, { isolationLevel: 'Serializable' });
     return res.status(201).json({ ok: true, data: zone });
   } catch (err) {
     logger.error('[Guides] Create service zone error:', err);
@@ -837,9 +887,12 @@ router.delete('/:id/service-zones/:zoneId', async (req, res) => {
     // Scoped to this guide's own zones: the :id segment only proves the
     // caller owns *a* profile, so deleting by zoneId alone would let one
     // guide remove another's zone.
-    const deleted = await prisma.guideServiceZone.deleteMany({
-      where: { id: zoneId, guideProfileId: id! },
-    });
+    const deleted = await prisma.$transaction(async tx => {
+      await requireApprovedGuide(tx, id!);
+      const removed = await tx.guideServiceZone.deleteMany({ where: { id: zoneId, guideProfileId: id! } });
+      await revalidateGuideAssignments(tx, id!);
+      return removed;
+    }, { isolationLevel: 'Serializable' });
     if (deleted.count === 0) {
       return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Service zone not found.' } });
     }

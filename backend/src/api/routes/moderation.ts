@@ -248,10 +248,10 @@ router.post('/admin/reports/:id', async (req, res) => {
   await prisma.$transaction(async tx => {
     await tx.moderationAction.create({ data: { reportId: report.id, actorId: reviewer, action, note } });
     if (action === 'HIDE') await tx.hiddenContent.upsert({ where: { kind_targetId: { kind: report.kind, targetId: report.targetId } }, create: { kind: report.kind, targetId: report.targetId, reason: note, reviewedBy: reviewer }, update: { reason: note, reviewedBy: reviewer } });
-    if (action === 'SUSPEND' && report.subjectUserId) await tx.userSafetyStatus.upsert({ where: { userId: report.subjectUserId }, create: { userId: report.subjectUserId, suspended: true, reason: note }, update: { suspended: true, reason: note } });
+    if (action === 'SUSPEND' && report.subjectUserId) await tx.userSafetyStatus.upsert({ where: { userId: report.subjectUserId }, create: { userId: report.subjectUserId, suspended: true, reason: note, sessionVersion: 1 }, update: { suspended: true, reason: note, sessionVersion: { increment: 1 } } });
     if (action === 'RESTORE') {
       await tx.hiddenContent.deleteMany({ where: { kind: report.kind, targetId: report.targetId } });
-      if (report.subjectUserId) await tx.userSafetyStatus.updateMany({ where: { userId: report.subjectUserId }, data: { suspended: false, reason: note } });
+      if (report.subjectUserId) await tx.userSafetyStatus.updateMany({ where: { userId: report.subjectUserId }, data: { suspended: false, reason: note, sessionVersion: { increment: 1 } } });
     }
     await tx.safetyReport.update({ where: { id: report.id }, data: { status: action === 'DISMISS' ? 'DISMISSED' : 'ACTIONED', resolution: `${action}: ${note}`, reviewedBy: reviewer, reviewedAt: new Date() } });
   });

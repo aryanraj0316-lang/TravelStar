@@ -27,6 +27,12 @@ export function portalMediaVersion() {
   return createHmac('sha256', sessionKey()).update('media-session-version').digest('hex');
 }
 
+// Private signing material for short-lived destructive-action reviews.
+// Unlike portalMediaVersion(), this key must never be placed in a token payload.
+export function portalDeletionKey() {
+  return createHmac('sha256', sessionKey()).update('admin-deletion-review').digest();
+}
+
 export function verifyPortalAdminToken(token: string) {
   if (!portalAdminConfigured()) return false;
   try {

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import prisma from './db';
 import { env } from '../config/env';
+import { ApiError } from '../lib/http';
 
 export interface AccessTokenClaims {
   id: string;
@@ -15,8 +16,10 @@ export interface SessionMeta {
   ip?: string | undefined;
 }
 
-export function issueAccessToken(claims: AccessTokenClaims): string {
-  return jwt.sign(claims, env.JWT_SECRET, {
+export async function issueAccessToken(claims: AccessTokenClaims): Promise<string> {
+  const state = await prisma.userSafetyStatus.findUnique({ where: { userId: claims.id } });
+  if (state?.suspended) throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'Your account is suspended. Contact support to appeal.');
+  return jwt.sign({ ...claims, sessionVersion: state?.sessionVersion ?? 0 }, env.JWT_SECRET, {
     expiresIn: env.JWT_ACCESS_TOKEN_TTL,
   } as jwt.SignOptions);
 }
@@ -29,6 +32,7 @@ export async function issueRefreshToken(
   userId: string,
   meta: SessionMeta
 ): Promise<string> {
+  if ((await prisma.userSafetyStatus.findUnique({ where: { userId } }))?.suspended) throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'Your account is suspended. Contact support to appeal.');
   const raw = crypto.randomBytes(48).toString('base64url');
   const expiresAt = new Date(
     Date.now() + env.JWT_REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000
@@ -66,6 +70,9 @@ export async function rotateRefreshToken(
   if (!session) {
     return { ok: false, reason: 'INVALID' };
   }
+
+  const safety = await prisma.userSafetyStatus.findUnique({ where: { userId: session.userId } });
+  if (safety?.suspended) return { ok: false, reason: 'INVALID' };
 
   if (session.revokedAt) {
     await prisma.session.updateMany({

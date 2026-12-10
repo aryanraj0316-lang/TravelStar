@@ -1,7 +1,16 @@
 import prisma from './db';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { coordsForCity, haversineKm } from '../lib/india-city-coords';
 import { boundingBox, type LatLng } from '../lib/trip-coordinates';
+import { guidePlaceId, guidePlaceSearchNames } from './guide-places';
+
+export const normalizeGuidePlace = guidePlaceId;
+export function guideCoversStop(guide: { expertisePlaces: string[]; serviceZones: { latitude: number; longitude: number; radiusKm: number }[] }, stop: { city: string; latitude: number | null; longitude: number | null }) {
+  if (!guide.expertisePlaces.some(place => normalizeGuidePlace(place) === normalizeGuidePlace(stop.city))) return false;
+  if (!guide.serviceZones.length) return true;
+  const coords = stop.latitude !== null && stop.longitude !== null ? { lat: stop.latitude, lng: stop.longitude } : coordsForCity(stop.city);
+  return Boolean(coords && guide.serviceZones.some(zone => haversineKm({ lat: zone.latitude, lng: zone.longitude }, coords) <= zone.radiusKm));
+}
 
 /**
  * Matching a trip's route against the guides who actually work it.
@@ -128,7 +137,6 @@ export async function findGuidesForRoute(
 
   const maxRadius = await prisma.guideServiceZone.aggregate({ _max: { radiusKm: true } });
   const widestZoneKm = maxRadius._max.radiusKm ?? 0;
-  if (widestZoneKm === 0) return [];
 
   const lats = waypoints.map((w) => w.coords.lat);
   const lngs = waypoints.map((w) => w.coords.lng);
@@ -146,7 +154,7 @@ export async function findGuidesForRoute(
 
   const zones = await prisma.guideServiceZone.findMany({
     where: {
-      guide: { verifiedStatus: 'VERIFIED', identitySubmittedAt: { not: null }, OR: [{ licenseNumber: null }, { licenseReviewStatus: 'APPROVED' }] },
+      guide: { archivedAt: null, user: { safetyStatus: { isNot: { suspended: true } } }, verifiedStatus: 'VERIFIED', identitySubmittedAt: { not: null }, OR: [{ licenseNumber: null }, { licenseReviewStatus: 'APPROVED' }] },
       latitude: { gte: box.minLat, lte: box.maxLat },
       longitude: { gte: box.minLng, lte: box.maxLng },
     },
@@ -159,9 +167,25 @@ export async function findGuidesForRoute(
     },
   });
 
-  const visibleGuideIds = [...new Set(zones
+  // Guides without geographic zones use exact declared place names. No
+  // Substring/fuzzy matching is forbidden; explicit catalog aliases are allowed.
+  const keys = guidePlaceSearchNames(waypoints.map(w => w.city));
+  const candidates = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT g.id FROM "GuideProfile" g
+    WHERE g."verifiedStatus" = 'VERIFIED' AND g."identitySubmittedAt" IS NOT NULL AND g."archivedAt" IS NULL
+      AND NOT EXISTS (SELECT 1 FROM "UserSafetyStatus" s WHERE s."userId" = g."userId" AND s.suspended = true)
+      AND (g."licenseNumber" IS NULL OR g."licenseReviewStatus" = 'APPROVED')
+      AND NOT EXISTS (SELECT 1 FROM "GuideServiceZone" z WHERE z."guideProfileId" = g.id)
+      AND EXISTS (SELECT 1 FROM unnest(g."expertisePlaces") p
+        WHERE lower(btrim(regexp_replace(normalize(p, NFKC), '[[:space:]]+', ' ', 'g'))) IN (${Prisma.join(keys)}))
+  `);
+  const placeGuides = await prisma.guideProfile.findMany({
+    where: { id: { in: candidates.map(c => c.id), notIn: visibility.hiddenGuideIds ?? [] }, userId: { notIn: visibility.hiddenUserIds ?? [] }, reviewOnly: false },
+    include: { user: { include: { profile: true } } },
+  });
+  const visibleGuideIds = [...new Set([...placeGuides.map(g => g.id), ...zones
     .filter((zone) => !visibility.hiddenGuideIds?.includes(zone.guideProfileId) && !visibility.hiddenUserIds?.includes(zone.guide.userId))
-    .map((zone) => zone.guideProfileId))];
+    .map((zone) => zone.guideProfileId)])];
   const reviewStats = visibleGuideIds.length
     ? await prisma.review.groupBy({
         by: ['guideProfileId'],
@@ -179,6 +203,7 @@ export async function findGuidesForRoute(
     const zoneCentre = { lat: zone.latitude, lng: zone.longitude };
 
     for (const waypoint of waypoints) {
+      if (!guideCoversStop({ expertisePlaces: zone.guide.expertisePlaces, serviceZones: [zone] }, { city: waypoint.city, latitude: waypoint.coords.lat, longitude: waypoint.coords.lng })) continue;
       const distanceKm = haversineKm(zoneCentre, waypoint.coords);
       if (distanceKm > zone.radiusKm) continue;
 
@@ -219,6 +244,12 @@ export async function findGuidesForRoute(
     }
   }
 
+  for (const guide of placeGuides) {
+    const covered = waypoints.filter(w => guideCoversStop({ expertisePlaces: guide.expertisePlaces, serviceZones: [] }, { city: w.city, latitude: w.coords.lat, longitude: w.coords.lng }));
+    if (!covered.length) continue;
+    const stats = reviewStatsByGuide.get(guide.id);
+    byGuide.set(guide.id, { guideProfileId: guide.id, name: `${guide.user.profile?.firstName ?? 'Guide'} ${guide.user.profile?.lastName ?? ''}`.trim(), avatar: guide.user.profile?.avatarUrl ?? null, verifiedStatus: guide.verifiedStatus, rating: stats?._avg.rating ?? null, reviewCount: stats?._count._all ?? 0, languages: guide.languagesSpoken, dailyRate: guide.dailyRate.toString(), coveredStopIds: covered.flatMap(w => w.stopId ? [w.stopId] : []), coveredOrders: covered.map(w => w.order), coversEntireRoute: false, matchedZones: [] });
+  }
   const results = [...byGuide.values()];
   for (const match of results) {
     match.coveredOrders.sort((a, b) => a - b);

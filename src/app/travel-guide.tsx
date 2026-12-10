@@ -18,6 +18,8 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { errorToastMessage, toast, useConfirm } from '@/lib/feedback';
 import { uploadFileToUrl } from '@/lib/upload';
+import { GuideAssignments } from '@/components/guide/GuideAssignments';
+import { GuideCoverageSettings, GuidePlacesPicker } from '@/components/guide/GuidePlacesPicker';
 import { recordConsent } from '@/lib/consent';
 import { Avatar, Button, CoverImage, Input, ScreenEmpty, ScreenError, ScreenLoading, Sheet } from '@/components/ui';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -1134,12 +1136,7 @@ function TravelGuideWorkspace() {
               placeholder="3"
               keyboardType="numeric"
             />
-            <Input
-              label={t('travelGuide.applyExpertisePlaces')}
-              value={applyExpertisePlaces}
-              onChangeText={setApplyExpertisePlaces}
-              placeholder={t('travelGuide.applyExpertisePlacesPlaceholder')}
-            />
+            <GuidePlacesPicker value={applyExpertisePlaces} onChange={setApplyExpertisePlaces} />
             <Input
               label={t('travelGuide.applyLanguagesSpoken')}
               value={applyLanguagesSpoken}
@@ -1207,6 +1204,8 @@ function TravelGuideWorkspace() {
             ======================================================== */}
         {activeTab === 'leads' && (
           <View>
+            {guideProfile?.archivedAt ? <Text style={{ color: '#b91c1c', marginBottom: 12 }}>Your guide listing is archived. Existing history is retained; contact the admin to restore new guide work.</Text> : null}
+            <GuideAssignments />
             {/* Premium Executive Sapphire Wallet Card */}
             <LinearGradient
               colors={['#0F2952', '#0A1E3D']}
@@ -1732,6 +1731,7 @@ function TravelGuideWorkspace() {
             ======================================================== */}
         {activeTab === 'planning' && (
           <View>
+            {guideProfile && !guideProfile.archivedAt ? <GuideCoverageSettings key={`${guideProfile.id}:${guideProfile.expertisePlaces.join('|')}`} places={guideProfile.expertisePlaces} saved={loadGuideProfile} /> : null}
             <View style={styles.plannerSubTabs}>
               {[
                 { key: 'itinerary', labelKey: 'travelGuide.subtabItinerary', Icon: Calendar },

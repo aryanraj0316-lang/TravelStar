@@ -7,6 +7,7 @@ import { ScreenEmpty, ScreenError, ScreenLoading } from '@/components/ui/ScreenS
 import { errorToastMessage, toast, useConfirm } from '@/lib/feedback';
 import { TrendingDestinationsEditor } from '@/components/admin/TrendingDestinationsEditor';
 import { GuideIdentityReview } from '@/components/admin/GuideIdentityReview';
+import { AdminDeleteReview } from '@/components/admin/AdminDeleteReview';
 import { formatINR } from '@/lib/money';
 import { ApiError, apiService, type DemoEntityType, type DemoUserOption, type PaymentAdminFilter, type PaymentAdminRow } from '@/services/api';
 
@@ -769,13 +770,17 @@ function DemoAccessEditor({ token, target, close, saved }: {
   );
 }
 
-function DemoContextMenu({ token, target, close, edit, refresh }: {
-  token: string; target: DemoTarget | null; close: () => void; edit: () => void; refresh: () => Promise<unknown>;
+function DemoContextMenu({ token, target, close, edit, refresh, deleted }: {
+  token: string; target: DemoTarget | null; close: () => void; edit: () => void; refresh: () => Promise<unknown>; deleted: () => Promise<unknown>;
 }) {
   const confirm = useConfirm();
   const { width, height } = useWindowDimensions();
   const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [lifecycle, setLifecycle] = useState(false);
   if (!target) return null;
+  if (lifecycle && ['USER','TRIP','GUIDE'].includes(target.entityType)) return <AdminDeleteReview key={`lifecycle:${target.entityType}:${target.entityId}`} mode="lifecycle" token={token} type={target.entityType as 'USER' | 'TRIP' | 'GUIDE'} id={target.entityId} close={close} deleted={deleted} />;
+  if (deleting && target.entityType !== 'APP_COMPONENT') return <AdminDeleteReview key={`${target.entityType}:${target.entityId}`} token={token} type={target.entityType} id={target.entityId} close={close} deleted={deleted} />;
   const remove = async () => {
     const approved = await confirm({
       title: 'Remove Demo Mode?',
@@ -796,7 +801,7 @@ function DemoContextMenu({ token, target, close, edit, refresh }: {
       toast(errorToastMessage(error, 'Could not remove Demo Mode. Reload the record and try again.'), 'error');
     } finally { setBusy(false); }
   };
-  const style = { left: Math.max(8, Math.min(target.x, width - 276)), top: Math.max(8, Math.min(target.y, height - 152)) };
+  const style = { left: Math.max(8, Math.min(target.x, width - 276)), top: Math.max(8, Math.min(target.y, height - 290)) };
   return (
     <Modal visible transparent animationType="none" onRequestClose={close}>
       <View style={styles.demoMenuBackdrop}>
@@ -813,6 +818,10 @@ function DemoContextMenu({ token, target, close, edit, refresh }: {
               <Text style={styles.demoMenuDanger}>{busy ? 'Removing…' : 'Remove Demo Mode'}</Text>
             </Pressable>
           </>}
+          {['USER','TRIP','GUIDE'].includes(target.entityType) ? <Pressable accessibilityRole="button" disabled={busy} style={styles.demoMenuItem} onPress={() => setLifecycle(true)}><Text style={styles.demoMenuAction}>{target.entityType === 'USER' ? 'Suspend / restore account…' : 'Archive / restore listing…'}</Text></Pressable> : null}
+          {target.entityType !== 'APP_COMPONENT' ? <Pressable accessibilityRole="button" disabled={busy} style={styles.demoMenuItem} onPress={() => setDeleting(true)}>
+            <Text style={styles.demoMenuDanger}>{target.entityType === 'USER' ? 'Delete account…' : 'Delete record…'}</Text>
+          </Pressable> : null}
         </View>
       </View>
     </Modal>
@@ -953,6 +962,10 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
       queryClient.invalidateQueries({ queryKey: ['admin-user'] }),
     ]);
   };
+  const finishDeletion = async () => {
+    setDemoMenuTarget(null); setSelectedUser(null); setSelectedBooking(null); setExpanded(null);
+    await queryClient.invalidateQueries();
+  };
   const navigate = (next: Section) => {
     if (next === 'payments') setFilter(unreadCount ? 'NEW' : 'ALL');
     setSection(next); setExpanded(null); setSearch(''); setDraft('');
@@ -974,7 +987,7 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
   if (selectedUser) return <>
     <UserRecordScreen key={selectedUser} userId={selectedUser} bookingId={selectedBooking ?? undefined} token={token}
       onBack={() => { setSelectedUser(null); setSelectedBooking(null); }} onSignOut={onSignOut} onDemoMenu={openDemoMenu} />
-    <DemoContextMenu token={token} target={demoMenuTarget} close={() => setDemoMenuTarget(null)}
+    <DemoContextMenu key={`${demoMenuTarget?.entityType}:${demoMenuTarget?.entityId}`} token={token} target={demoMenuTarget} close={() => setDemoMenuTarget(null)} deleted={finishDeletion}
       edit={() => { if (demoMenuTarget) setDemoEditorTarget(demoMenuTarget); setDemoMenuTarget(null); }} refresh={refreshDemoRows} />
     {demoEditorTarget ? <DemoAccessEditor token={token} target={demoEditorTarget} close={() => setDemoEditorTarget(null)}
       saved={async () => { setDemoEditorTarget(null); await refreshDemoRows(); }} /> : null}
@@ -1092,6 +1105,8 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
                   <View style={styles.directoryIdentity}>
                   <View style={styles.summary}>
                     <Text style={styles.heading}>{row.title}</Text>
+                    {row.fields.archivedAt ? <Text style={styles.demoMenuDanger}>Archived · new bookings disabled</Text> : null}
+                    {row.fields.safetyStatus && typeof row.fields.safetyStatus === 'object' && 'suspended' in row.fields.safetyStatus && row.fields.safetyStatus.suspended ? <Text style={styles.demoMenuDanger}>Account suspended</Text> : null}
                     {section === 'guides' ? <Text style={styles.label}>
                       {row.fields.verifiedStatus === 'VERIFIED' ? 'Guide approved' : row.fields.verifiedStatus === 'REJECTED' ? 'Guide rejected' : 'Guide pending'}
                       {' · '}{row.fields.licenseNumber ? `Licence ${display(String(row.fields.licenseReviewStatus ?? 'PENDING'))}` : 'No licence provided'}
@@ -1100,6 +1115,9 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
                     <Text style={[styles.demoStatusBadge, row.demoMode ? styles.demoStatusRestricted : styles.demoStatusPublic]}>{row.demoMode ? `Demo · ${row.demoAuthorizedUserCount}` : 'Public'}</Text>
                   </View>
                   <Text style={styles.label}>{section === 'users' || section === 'organizers' ? 'Open user record' : expanded === row.id ? 'Hide details' : 'View details'}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${row.title}`} style={styles.demoComponentAction} onPress={(event) => openDemoMenu(event, rowTarget)}>
+                  <Text style={styles.demoMenuAction}>Actions · Demo / Delete</Text>
                 </Pressable>
                 {expanded === row.id ? <View style={styles.details}>
                   {section === 'guides' ? <GuideReviewActions token={token} row={row} refresh={() => directory.refetch()} /> : null}
@@ -1120,7 +1138,7 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
         )}
         </ScrollView>
       </View>
-      <DemoContextMenu token={token} target={demoMenuTarget} close={() => setDemoMenuTarget(null)}
+      <DemoContextMenu key={`${demoMenuTarget?.entityType}:${demoMenuTarget?.entityId}`} token={token} target={demoMenuTarget} close={() => setDemoMenuTarget(null)} deleted={finishDeletion}
         edit={() => { if (demoMenuTarget) setDemoEditorTarget(demoMenuTarget); setDemoMenuTarget(null); }}
         refresh={refreshDemoRows} />
       {demoEditorTarget ? <DemoAccessEditor token={token} target={demoEditorTarget} close={() => setDemoEditorTarget(null)}

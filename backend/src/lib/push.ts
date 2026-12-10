@@ -105,7 +105,7 @@ export async function sendPushToUsers(
       const notification = await prisma.notification.findFirst({
         where: { title: message.title, createdAt: { gte: since }, OR: [{ userId }, { userId: null }] },
         orderBy: { createdAt: 'desc' },
-        select: { tripId: true, joinRequestId: true, bookingId: true, subjectUserId: true, chatRoomId: true, demoComponentId: true },
+        select: { guideAssignmentId: true, tripId: true, joinRequestId: true, bookingId: true, subjectUserId: true, chatRoomId: true, demoComponentId: true },
       });
       const context: Record<string, unknown> = { ...(notification ?? {}), ...(message.data ?? {}) };
       // The persisted restriction is authoritative even if a caller also

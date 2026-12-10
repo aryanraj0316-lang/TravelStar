@@ -48,7 +48,7 @@ async function createGuideWithZones(
         identity: guideIdentityFixture(),
       licenseNumber: `LIC-${label}-${runId}`,
       experienceYears: 5,
-      expertisePlaces: ['Somewhere'],
+      expertisePlaces: zones.length ? zones.map(zone => zone.latitude === JAIPUR.lat ? 'Jaipur' : zone.latitude === UDAIPUR.lat ? 'Udaipur' : 'Kolkata') : ['Somewhere'],
       languagesSpoken: ['Hindi', 'English'],
       hourlyRate: 500,
       dailyRate: 3000,
@@ -152,6 +152,21 @@ describe('GET /api/v1/trips/:id/matching-guides', () => {
     const fullIdx = guides.findIndex((g) => g.guideProfileId === fullRouteGuide);
     const partialIdx = guides.findIndex((g) => g.guideProfileId === partialGuide);
     expect(fullIdx).toBeLessThan(partialIdx);
+
+    const stops = await prisma.tripTimelineStop.findMany({ where: { tripId }, orderBy: { order: 'asc' } });
+    const assign = (stopId: string, guideProfileId: string) => request(app).post(`/api/v1/trips/${tripId}/timeline/${stopId}/guide`).set('Authorization', `Bearer ${organizer.token}`).send({ guideProfileId });
+    expect((await assign(stops[0]!.id, partialGuide)).status).toBe(201);
+    expect((await assign(stops[1]!.id, partialGuide)).status).toBe(409);
+    expect((await assign(stops[0]!.id, farGuide)).status).toBe(409);
+    expect(await prisma.tripTimelineStopGuide.count({ where: { tripTimelineStopId: stops[1]!.id, guideProfileId: partialGuide } })).toBe(0);
+
+    // Most applicants have only filled expertise places, not service zones.
+    const namedGuide = await createGuideWithZones('named', []);
+    await prisma.guideProfile.update({ where: { id: namedGuide }, data: { expertisePlaces: ['  jAiPuR  '] } });
+    const namedMatches = await request(app).get(`/api/v1/trips/${tripId}/matching-guides`).set('Authorization', `Bearer ${organizer.token}`);
+    expect(namedMatches.body.data.guides.find((g: { guideProfileId: string }) => g.guideProfileId === namedGuide)?.coveredStopIds).toEqual([stops[0]!.id]);
+    expect((await assign(stops[0]!.id, namedGuide)).status).toBe(201);
+    expect((await assign(stops[1]!.id, namedGuide)).status).toBe(409);
   }, 120_000);
 
   it("refuses to let a guide delete another guide's service zone", async () => {

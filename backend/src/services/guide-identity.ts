@@ -46,10 +46,11 @@ export async function requireApprovedGuide(tx: Prisma.TransactionClient, guideId
   await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${guideId} FOR UPDATE`;
   const guide = await tx.guideProfile.findUnique({
     where: { id: guideId },
-    select: { verifiedStatus: true, identitySubmittedAt: true, licenseNumber: true, licenseReviewStatus: true },
+    select: { archivedAt: true, user: { select: { safetyStatus: true } }, verifiedStatus: true, identitySubmittedAt: true, licenseNumber: true, licenseReviewStatus: true },
   });
   if (
     !guide ||
+    guide.archivedAt || guide.user.safetyStatus?.suspended ||
     !guide.identitySubmittedAt ||
     guide.verifiedStatus !== 'VERIFIED' ||
     (guide.licenseNumber && guide.licenseReviewStatus !== 'APPROVED')

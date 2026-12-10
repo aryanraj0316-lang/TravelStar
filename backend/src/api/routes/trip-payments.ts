@@ -101,9 +101,9 @@ const BOOKING_CLOSED = {
 async function bookingClosed(joinRequestId: string): Promise<boolean> {
   const row = await prisma.joinRequest.findUnique({
     where: { id: joinRequestId },
-    select: { fromCity: true, joiningDate: true, trip: { select: { startDate: true, endDate: true } } },
+    select: { fromCity: true, joiningDate: true, trip: { select: { archivedAt: true, startDate: true, endDate: true } } },
   });
-  return !!row && bookingWindowClosed(row.trip, row);
+  return !!row && (!!row.trip.archivedAt || bookingWindowClosed(row.trip, row));
 }
 
 /** No booking is paid for until its traveller details form is filled in. */
@@ -184,7 +184,7 @@ router.post('/initiate', async (req: Request, res: Response) => {
     return res.status(409).json(DETAILS_REQUIRED);
   }
 
-  if (bookingWindowClosed(joinRequest.trip, joinRequest)) return res.status(409).json(BOOKING_CLOSED);
+  if (joinRequest.trip.archivedAt || bookingWindowClosed(joinRequest.trip, joinRequest)) return res.status(409).json(BOOKING_CLOSED);
 
   // Refuse before any money moves when the party can no longer fit. The
   // authoritative check is still the seat hold at capture (a trip can fill

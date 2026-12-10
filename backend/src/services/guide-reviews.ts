@@ -73,7 +73,7 @@ export async function checkTripEligibility(
       endDate: true,
       members: { where: { userId }, select: { id: true } },
       timeline: {
-        where: { assignedGuides: { some: { guideProfileId } } },
+        where: { assignedGuides: { some: { guideProfileId, status: 'ACCEPTED' } } },
         select: { id: true },
       },
     },
@@ -129,7 +129,7 @@ export async function listEligibleEngagements(
     prisma.trip.findMany({
       where: {
         endDate: { lt: now },
-        timeline: { some: { assignedGuides: { some: { guideProfileId } } } },
+        timeline: { some: { assignedGuides: { some: { guideProfileId, status: 'ACCEPTED' } } } },
         OR: [{ creatorId: userId }, { members: { some: { userId } } }],
       },
       select: { id: true, name: true, endDate: true },
