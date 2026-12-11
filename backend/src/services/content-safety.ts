@@ -1,5 +1,6 @@
 import { ApiError } from '../lib/http';
 import prisma from './db';
+import { Prisma } from '@prisma/client';
 
 export const CONTENT_RULES_VERSION = '2026-11-07';
 export const CONTENT_KINDS = ['USER', 'STORY', 'TRIP', 'GUIDE', 'REEL', 'MESSAGE', 'POST', 'COMMENT', 'REVIEW'] as const;
@@ -32,6 +33,9 @@ export function filterSocial(value: unknown, sets: { users: Set<string>; content
   // strings. Recursing into a Date's enumerable fields turns it into {},
   // which makes clients discard otherwise valid stories as expired.
   if (value instanceof Date) return value;
+  // Preserve the monetary transport format instead of traversing Decimal's
+  // implementation fields. Continue filtering every enclosing record normally.
+  if (value instanceof Prisma.Decimal) return value.toString();
   if (Array.isArray(value)) return value.map(v => filterSocial(v, sets)).filter(v => v !== null);
   if (!value || typeof value !== 'object') return value;
   const row = value as Record<string, unknown>;

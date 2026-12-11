@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View, type TextInput } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { Button, Input } from '@/components/ui';
 import { readStoryMedia } from '@/lib/story-upload';
@@ -50,11 +50,13 @@ export function GuideIdentityForm({
   onChange,
   disabled = false,
   compact = false,
+  inputProps,
 }: {
   value: GuideIdentityDraft;
   onChange: (value: GuideIdentityDraft) => void;
   disabled?: boolean;
   compact?: boolean;
+  inputProps?: { ref: (input: TextInput | null) => void; onFocus: () => void };
 }) {
   const latest = useRef(value);
   useEffect(() => {
@@ -118,6 +120,7 @@ export function GuideIdentityForm({
         ))}
       </View>
       <Input
+        {...inputProps}
         label={value.documentType === 'AADHAAR' ? 'Full Aadhaar number (12 digits)' : 'Government ID number'}
         value={value.documentNumber}
         onChangeText={(documentNumber) => onChange({ ...value, documentNumber })}

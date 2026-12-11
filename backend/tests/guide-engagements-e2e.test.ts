@@ -510,6 +510,10 @@ test('profile management cannot set verification or role and preserves the accou
   const updated = await request(app).put('/api/v1/guides/profile').set(auth(f.guideUser.token)).send(details);
   expect(updated.status).toBe(200);
   expect(updated.body.data.dailyRate).toBe('750');
+  const reloaded = await request(app).get('/api/v1/guides/profile').set(auth(f.guideUser.token));
+  expect(reloaded.status).toBe(200);
+  expect(reloaded.body.data.hourlyRate).toBe('150');
+  expect(reloaded.body.data.dailyRate).toBe('750');
   expect((await prisma.user.findUniqueOrThrow({ where: { id: f.guideUser.id } })).role).toBe('TOURIST');
 });
 
