@@ -1313,23 +1313,7 @@ function ChatScreen() {
       };
       const latestMsgHasCoords = latestMsgLoc.latitude != null && latestMsgLoc.longitude != null;
 
-      // Check if this is a system message about a new user joining
       const isSystemMsg = latestMsg.senderRole === 'SYSTEM' || latestMsg.senderName === 'System';
-      if (isSystemMsg && latestMsg.content.includes('has joined the group')) {
-        const userName = latestMsg.content.replace(' has joined the group', '').trim();
-        // eslint-disable-next-line react-hooks/set-state-in-effect
-        setDbMembers((prev) => {
-          if (prev.some((m) => m.name.toLowerCase() === userName.toLowerCase())) return prev;
-          return [
-            ...prev,
-            {
-              name: userName,
-              avatar: latestMsg.senderAvatar || latestMsg.avatar || '',
-              role: 'Tourist',
-            },
-          ];
-        });
-      }
 
       // Someone else's message has now really reached this device.
       const isMineArriving =
@@ -1501,12 +1485,23 @@ function ChatScreen() {
   const [inboxFilter, setInboxFilter] = useState<'ALL' | 'GROUPS' | 'GUIDES' | 'DMS'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Load trip members from database dynamically when selectedTripId or selectedRoomId changes
+  const [memberRevision, setMemberRevision] = useState(0);
+  const memberListOpen = isSettingsOpen && overlayTab === 'members';
+  useEffect(() => socketService.onMessage(({ roomId, tripId, message }) => {
+    const selected = roomId === selectedRoomId?.replace(/^room-/, '') || (tripId && tripId === selectedTripId);
+    if (selected && (message.isSystem || message.senderRole === 'SYSTEM')) {
+      setMemberRevision(revision => revision + 1);
+    }
+  }), [selectedRoomId, selectedTripId]);
+
+  // A paid traveler can already be in the group before appearing on the allocation roster.
   useEffect(() => {
+    let active = true;
     if (selectedTripId) {
       apiService
-        .getTripMembers(selectedTripId, true)
+        .getTripMembers(selectedTripId, true, true)
         .then((membersData) => {
+          if (!active) return;
           if (membersData && Array.isArray(membersData)) {
             const mapped = membersData.map((m) => ({
               // A pending companion has no account, so no id to match a
@@ -1541,6 +1536,7 @@ function ChatScreen() {
           }
         })
         .catch((err) => {
+          if (!active) return;
           logger.warn('Failed to fetch trip members:', err);
           setDbMembers([]);
         });
@@ -1548,6 +1544,7 @@ function ChatScreen() {
       apiService
         .getChatDetails(selectedRoomId)
         .then((roomDetails: any) => {
+          if (!active) return;
           if (roomDetails && Array.isArray(roomDetails.members)) {
             const mapped = roomDetails.members.map((m: any) => ({
               id: m.id,
@@ -1605,7 +1602,8 @@ function ChatScreen() {
           logger.warn('Failed to fetch room details for members:', err);
         });
     }
-  }, [selectedTripId, selectedRoomId, identityRevision]);
+    return () => { active = false; };
+  }, [selectedTripId, selectedRoomId, identityRevision, memberRevision, memberListOpen]);
 
   // Bottom attachments overlay
   const [isAttachmentOpen, setIsAttachmentOpen] = useState(false);

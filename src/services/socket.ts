@@ -8,6 +8,7 @@ import type { NotificationCategory } from '@/types/api';
 
 type MessageListener = (data: {
   roomId: string;
+  tripId?: string;
   message: Message;
   /** Set when this room is a pre-join enquiry thread. */
   inquiryTripId?: string | null;

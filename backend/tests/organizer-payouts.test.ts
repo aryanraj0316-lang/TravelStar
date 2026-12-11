@@ -347,14 +347,59 @@ describe('manual UPI payouts', () => {
     };
     await capture(100);
     expect((await prisma.joinRequest.findUniqueOrThrow({ where: { id: joinRequestId } })).status).toBe('PAYMENT_PENDING');
-    expect((await capture(200000)).status).toBe(200);
-    expect((await capture(200000)).status).toBe(200);
+    expect(await prisma.message.count({ where: { paidJoinRequestId: joinRequestId } })).toBe(0);
+    const emit = jest.fn();
+    const priorSocket = app.get('socketio');
+    app.set('socketio', { to: (recipient: string) => ({ emit: (event: string, payload: unknown) => emit(recipient, event, payload) }) });
+    try {
+      expect((await capture(200000)).status).toBe(200);
+      expect((await capture(200000)).status).toBe(200);
+    } finally {
+      app.set('socketio', priorSocket);
+    }
 
     const pass = await request(app).get(`/api/v1/trips/${trip.id}/my-booking`).set(auth(traveller.token));
     expect(pass.body.data.status).toBe('PAYMENT_COMPLETED');
     const chatRoomId = pass.body.data.chatRoomId;
     expect(chatRoomId).toBeTruthy();
     expect(await prisma.chatRoomMember.count({ where: { chatRoomId, userId: traveller.userId } })).toBe(1);
+    const history = await request(app).get(`/api/v1/chats/${chatRoomId}/messages`).set(auth(organizer.token));
+    expect(history.status).toBe(200);
+    expect(history.body.data.filter((message: { content: string }) => message.content === 'UPI Traveller joined the group.'))
+      .toEqual([expect.objectContaining({ senderRole: 'SYSTEM' })]);
+    expect(emit.mock.calls.filter(([recipient, event, payload]) =>
+      recipient === organizer.userId && event === 'messageReceived' && payload.message.isSystem))
+      .toEqual([[organizer.userId, 'messageReceived', expect.objectContaining({
+        roomId: chatRoomId, message: expect.objectContaining({ content: 'UPI Traveller joined the group.' }),
+      })]]);
+    const membersPath = `/api/v1/trips/${trip.id}/members`;
+    const rosterBefore = await request(app).get(membersPath).set(auth(organizer.token));
+    const chatMembers = await request(app).get(membersPath + '?includeGuides=true&chatMembers=true').set(auth(organizer.token));
+    expect(rosterBefore.status).toBe(200);
+    expect(rosterBefore.body.data).not.toEqual(expect.arrayContaining([expect.objectContaining({ userId: traveller.userId })]));
+    expect(chatMembers.status).toBe(200);
+    expect(chatMembers.body.data).toEqual(expect.arrayContaining([expect.objectContaining({ userId: traveller.userId, seatAllocated: null })]));
+    expect((await request(app).get(membersPath + '?chatMembers=true').set(auth(owner.token))).status).toBe(403);
+
+    const observer = await registerUser('Other chat member');
+    await prisma.tripMember.create({ data: { tripId: trip.id, userId: observer.userId } });
+    await prisma.chatRoomMember.create({ data: { chatRoomId, userId: observer.userId } });
+    const restrictedBooking = await prisma.demoEntity.create({ data: {
+      entityType: 'TRIP_BOOKING', entityId: joinRequestId, createdBy: owner.userId,
+    } });
+    try {
+      const observerAuth = auth(observer.token);
+      const hiddenHistory = await request(app).get(`/api/v1/chats/${chatRoomId}/messages`).set(observerAuth);
+      const hiddenMembers = await request(app).get(membersPath + '?chatMembers=true').set(observerAuth);
+      expect(hiddenHistory.status).toBe(200);
+      expect(hiddenHistory.body.data).not.toEqual(expect.arrayContaining([expect.objectContaining({
+        content: 'UPI Traveller joined the group.',
+      })]));
+      expect(hiddenMembers.status).toBe(200);
+      expect(hiddenMembers.body.data).not.toEqual(expect.arrayContaining([expect.objectContaining({ userId: traveller.userId })]));
+    } finally {
+      await prisma.demoEntity.delete({ where: { id: restrictedBooking.id } });
+    }
     expect(await prisma.notification.count({
       where: { userId: organizer.userId, joinRequestId, category: 'PAYMENT_SUCCESS' },
     })).toBe(1);

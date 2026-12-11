@@ -641,6 +641,7 @@ model TripMemberAllocation {
 }
 
 model JoinRequest {
+  paidChatJoinMessage Message?
   id            String            @id @default(uuid())
   tripId        String
   trip          Trip              @relation(fields: [tripId], references: [id], onDelete: Cascade)
@@ -1195,6 +1196,8 @@ model ChatRoomMember {
 }
 
 model Message {
+  paidJoinRequestId String? @unique
+  paidJoinRequest JoinRequest? @relation(fields: [paidJoinRequestId], references: [id], onDelete: Cascade)
   unreadForSubject Boolean @default(false)
   guideMessageNotifications Notification[] @relation("GuideMessageNotice")
   subjectUserId String?

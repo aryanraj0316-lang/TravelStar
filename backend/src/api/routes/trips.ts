@@ -1,4 +1,5 @@
 import { safetySets } from '../../services/content-safety';
+import { displayName } from '../../services/trip-payments';
 import { Router } from 'express';
 import { z } from 'zod';
 import { remoteMediaUrl } from '../../lib/validators';
@@ -1540,6 +1541,39 @@ router.get('/:id/members', async (req, res) => {
         partySize: 0, isPendingCompanion: false, companionOf: null });
     }
     const participants = [creatorItem, ...memberItems.map(item => ({ ...item, isGuide: guideUsers.has(item.userId) })), ...companionItems, ...guideItems];
+    if (req.query.chatMembers === 'true') {
+      const room = await prisma.chatRoom.findUnique({
+        where: { tripId: id },
+        select: { id: true, members: { select: { userId: true } } },
+      });
+      const roomUsers = new Set(room?.members.map(row => row.userId) ?? []);
+      if (!room || !roomUsers.has(callerId) || !(await canAccessDemoChatRoom(room.id, callerId, isDemoAdministrator(req)))) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Chat room not found.' } });
+      }
+      const safety = await safetySets(callerId);
+      const visibleChatUsers = [...roomUsers].filter(userId => !hiddenRosterUsers.has(userId) && !safety.users.has(userId));
+      const visibleChatUserSet = new Set(visibleChatUsers);
+      const listedUsers = new Set(participants.map(person => person.userId));
+      const paidMembers = await prisma.joinRequest.findMany({
+        where: {
+          tripId: id, userId: { in: visibleChatUsers.filter(userId => !listedUsers.has(userId)) },
+          id: { notIn: hiddenBookings }, status: { in: ['PAYMENT_COMPLETED', 'ALLOCATION_PENDING'] },
+          paymentOrder: { status: 'CAPTURED' },
+        },
+        select: { id: true, userId: true, partySize: true, user: { select: { profile: true, email: true } } },
+      });
+      const paidChatItems = paidMembers.map(({ id, userId, user, partySize }) => ({
+        id, userId, name: displayName(user), avatar: user.profile?.avatarUrl ?? null,
+        isCreator: false, isGuide: false, checkedIn: null, roomAllocated: null, seatAllocated: null,
+        partySize, isPendingCompanion: false, companionOf: null,
+      }));
+      return res.status(200).json({ ok: true, data: [
+        ...participants.filter(person => person.userId
+          ? visibleChatUserSet.has(person.userId)
+          : person.companionOf && visibleChatUserSet.has(person.companionOf)),
+        ...paidChatItems,
+      ] });
+    }
     return res.status(200).json({ ok: true, data: participants });
   } catch (err) {
     logger.error('[Trips] Get trip members error:', err);
