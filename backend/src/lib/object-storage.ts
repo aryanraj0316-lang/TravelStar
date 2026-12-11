@@ -340,6 +340,13 @@ export async function eraseLegacyChatObject(key: string) {
   }
 }
 
+export async function eraseGuideMediaObject(key: string) {
+  if (!/^guide-media\/[a-zA-Z0-9-]+\/[a-zA-Z0-9.-]+$/.test(key)) throw new Error('Invalid guide media key');
+  if (!isObjectStorageConfigured()) throw new ObjectStorageNotConfiguredError();
+  await getClient().send(new DeleteObjectCommand({ Bucket: env.OBJECT_STORAGE_BUCKET!, Key: key }));
+  await eraseObjectVersions(key, true);
+}
+
 /** Inventory before deletion, so a restart cannot lose cached public URLs. */
 export async function* listLegacyChatObjects(): AsyncGenerator<string[]> {
   if (!isObjectStorageConfigured()) throw new ObjectStorageNotConfiguredError();

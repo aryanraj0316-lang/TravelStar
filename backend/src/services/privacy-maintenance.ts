@@ -6,10 +6,12 @@ import {
   legacyChatPublicUrl,
   readLegacyChatObject,
   eraseLegacyChatObject,
+  eraseGuideMediaObject,
   isObjectStorageConfigured,
   listLegacyChatObjects,
 } from '../lib/object-storage';
 import { attachmentRef, decodeChatImage } from './chat-attachments';
+import { managedMediaSource, mediaLinks } from './media-access';
 import { logger } from '../lib/logger';
 
 export async function runMediaErasureJobs() {
@@ -120,6 +122,27 @@ async function eraseLegacySources(strict: boolean) {
   }
 }
 
+async function eraseDeletedGuideMedia() {
+  const jobs = await prisma.deletedGuideMedia.findMany({
+    where: { erasedAt: null, eraseAfter: { lte: new Date() } }, orderBy: { eraseAfter: 'asc' }, take: 20,
+  });
+  for (const job of jobs) {
+    try {
+      const media = managedMediaSource(job.source);
+      if (!media || media.local) throw new Error('Guide media location is unavailable');
+      if ((await mediaLinks(job.source)).length) {
+        await prisma.deletedGuideMedia.deleteMany({ where: { source: job.source } });
+      } else {
+        await eraseGuideMediaObject(media.key);
+        await prisma.deletedGuideMedia.updateMany({ where: { source: job.source }, data: { erasedAt: new Date() } });
+      }
+    } catch {
+      await prisma.deletedGuideMedia.updateMany({ where: { source: job.source }, data: { eraseAfter: new Date(Date.now() + 60_000) } });
+      logger.warn('[privacy] Guide media erasure remains queued');
+    }
+  }
+}
+
 export async function advancePrivateChatMigration() {
   const id = 'private-chat-v1';
   const state = await prisma.privacyMaintenanceState.findUnique({ where: { id } });
@@ -194,6 +217,8 @@ export function startPrivacyMaintenance() {
     running = true;
     try {
       await runMediaErasureJobs();
+      await eraseLegacySources(false);
+      await eraseDeletedGuideMedia();
       // Listings already hide expired stories. Hourly physical retention
       // cleanup avoids three idle database writes every minute.
       if (Date.now() - lastRetentionCleanup >= 3600_000) {

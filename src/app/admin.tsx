@@ -823,7 +823,7 @@ function DemoContextMenu({ token, target, close, edit, refresh, deleted }: {
           </>}
           {['USER','TRIP','GUIDE'].includes(target.entityType) ? <Pressable accessibilityRole="button" disabled={busy} style={styles.demoMenuItem} onPress={() => setLifecycle(true)}><Text style={styles.demoMenuAction}>{target.entityType === 'USER' ? 'Suspend / restore account…' : 'Archive / restore listing…'}</Text></Pressable> : null}
           {target.entityType !== 'APP_COMPONENT' ? <Pressable accessibilityRole="button" disabled={busy} style={styles.demoMenuItem} onPress={() => setDeleting(true)}>
-            <Text style={styles.demoMenuDanger}>{target.entityType === 'USER' ? 'Delete account…' : 'Delete record…'}</Text>
+            <Text style={styles.demoMenuDanger}>{target.entityType === 'USER' ? 'Delete account…' : target.entityType === 'GUIDE' ? 'Delete guide listing…' : 'Delete record…'}</Text>
           </Pressable> : null}
         </View>
       </View>

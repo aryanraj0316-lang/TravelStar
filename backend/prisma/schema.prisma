@@ -405,6 +405,7 @@ enum SosAudienceMode {
 
 model GuideProfile {
   adminNotifications AdminNotification[]
+  notifications Notification[]
   archivedAt DateTime?
   expertisePlaceIds String[] @default([])
   reviewOnly Boolean @default(false)
@@ -1051,6 +1052,26 @@ model Payment {
   @@index([bookingId])
 }
 
+/// Financial reconciliation only. Deleted hires never appear in booking APIs.
+model DeletedGuideBookingLedger {
+  bookingId String @id
+  guideProfileId String
+  customerId String
+  amount Decimal @db.Decimal(12, 2)
+  paymentStatus PaymentStatus
+  bookedAt DateTime
+  payments Json
+  deletedAt DateTime @default(now())
+}
+
+/// Keeps old signed links to removed guide media invalid during storage cleanup.
+model DeletedGuideMedia {
+  source String @id
+  eraseAfter DateTime
+  erasedAt DateTime?
+  @@index([erasedAt, eraseAfter])
+}
+
 model Wallet {
   id           String              @id @default(uuid())
   userId       String              @unique
@@ -1466,6 +1487,9 @@ model MapPin {
 }
 
 model Notification {
+  guideProfileId String?
+  guideProfile GuideProfile? @relation(fields: [guideProfileId], references: [id], onDelete: Cascade)
+  @@index([guideProfileId])
   sourceMessageId String?
   sourceMessage Message? @relation("GuideMessageNotice", fields: [sourceMessageId], references: [id], onDelete: Cascade)
   @@unique([sourceMessageId, userId])

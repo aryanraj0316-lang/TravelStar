@@ -83,7 +83,9 @@ export function AdminDeleteReview({
               ? (preview?.actionLabel ?? 'Manage access')
               : type === 'USER'
                 ? 'Delete account'
-                : 'Delete record'}
+                : type === 'GUIDE'
+                  ? 'Delete guide listing'
+                  : 'Delete record'}
           </Text>
           <ScrollView contentContainerStyle={s.body}>
             {!preview && !error ? <ActivityIndicator /> : null}
@@ -104,7 +106,9 @@ export function AdminDeleteReview({
                     <Text style={s.warning}>
                       {mode === 'lifecycle'
                         ? 'This action preserves records and can be reversed through this menu.'
-                        : 'Deletion is permanent. Use Demo Mode to restrict visibility while preserving the record.'}
+                        : type === 'GUIDE'
+                          ? 'The listing and the guide history described above are permanently deleted.'
+                          : 'Deletion is permanent. Use Demo Mode to restrict visibility while preserving the record.'}
                     </Text>
                     {preview.blockers.map((item) => (
                       <Text key={item} style={s.warning}>

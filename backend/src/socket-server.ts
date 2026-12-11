@@ -1,7 +1,7 @@
 import { createGuideChatNotices, deliverGuideChatNotice } from './services/guide-chat-notifications';
 import { assertCanPost, assertRoomContact, blockedBetween } from './services/content-safety';
 import { acceptedTripGuides } from './services/guide-group';
-import { attachmentId } from './services/chat-attachments';
+import { attachmentId, lockChatRoomWrite } from './services/chat-attachments';
 import { withLocationLock } from './services/location-privacy';
 import { recordDelivery } from './services/message-status';
 import type { Server as HttpServer } from 'http';
@@ -282,6 +282,7 @@ export function createSocketServer(httpServer: HttpServer): Server {
           prisma.chatRoom.findUnique({ where: { id: effectiveChatRoomId }, include: { trip: true, inquiryTrip: { select: { id: true, name: true, creatorId: true } } } }),
         ]);
         const saved = await prisma.$transaction(async tx => {
+          await lockChatRoomWrite(tx, effectiveChatRoomId, userId);
           if (photoId) {
             const attached = await tx.chatAttachment.updateMany({ where: { id: photoId, ownerId: userId, chatRoomId: effectiveChatRoomId }, data: { attachedAt: new Date() } });
             if (!attached.count) return null;
@@ -340,7 +341,10 @@ export function createSocketServer(httpServer: HttpServer): Server {
             skipDuplicates: true,
           });
         }
-        const recipients = await prisma.chatRoomMember.findMany({ where: { chatRoomId: effectiveChatRoomId }, select: { userId: true } });
+        const recipients = await prisma.chatRoomMember.findMany({
+          where: { chatRoomId: effectiveChatRoomId, chatRoom: { messages: { some: { id: savedMsg.id } } } },
+          select: { userId: true },
+        });
         await Promise.all(recipients.map(async member => {
           if (!await blockedBetween(userId, member.userId) && await canAccessDemoChatRoom(effectiveChatRoomId, member.userId)) {
             io.to(member.userId).emit('messageReceived', { roomId: effectiveChatRoomId, message: newMsg, inquiryTripId, inquiryOrganizerId, guideAssignmentId: chatRoom?.guideAssignmentId ?? null });

@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import type { Prisma } from '@prisma/client';
 import { portalDeletionKey } from './admin-portal-session';
 import { eraseAccount } from './account-erasure';
+import { guideDeletionScope, removeGuideListing } from './admin-guide-deletion';
 import { ApiError } from '../lib/http';
 
 export const DELETABLE_TYPES = [
@@ -18,11 +19,12 @@ export type DeletionType = (typeof DELETABLE_TYPES)[number];
 type Tx = Prisma.TransactionClient;
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-export async function deletionPreview(tx: Tx, type: DeletionType, id: string) {
+export async function deletionPreview(tx: Tx, type: DeletionType, id: string, deletingGuide = false) {
   const blockers: string[] = [];
   const impact: string[] = [];
   let row: unknown;
   let title = id;
+  let guideScope: Awaited<ReturnType<typeof guideDeletionScope>> = null;
   if (type === 'TRIP') {
     const trip = await tx.trip.findUnique({
       where: { id },
@@ -115,19 +117,19 @@ export async function deletionPreview(tx: Tx, type: DeletionType, id: string) {
       );
     }
   } else if (type === 'GUIDE') {
-    const guide = await tx.guideProfile.findUnique({
-      where: { id },
-      include: { _count: { select: { bookings: true, quotes: true, reviews: true, timelineStopAssignments: true } } },
-    });
-    row = guide;
-    if (guide) {
-      title = `Guide listing ${id}`;
-      if (Object.values(guide._count).some((n) => n > 0))
-        blockers.push(
-          'This guide has bookings, quotes, reviews or trip assignments. Preserve those records; use Demo Mode instead.',
-        );
+    guideScope = await guideDeletionScope(tx, id, deletingGuide);
+    row = guideScope;
+    if (guideScope) {
+      const { guide, assignments, bookings, quotes, proposalRoomIds, messageCount, financialBookings } = guideScope;
+      title = [guide.user.profile?.firstName, guide.user.profile?.lastName].filter(Boolean).join(' ') || 'Guide listing';
       impact.push(
-        'Removes this guide listing, packages, reels, service areas and private identity documents. Keeps the user account.',
+        'Permanently removes this listing, its packages, reels, service areas and private identity documents.',
+        `${assignments.length} trip assignments, ${bookings.length} guide bookings, ${quotes.length} quotes and ${guide._count.reviews} reviews will disappear from guide, organizer and customer records.`,
+        `${proposalRoomIds.length} proposal chats and ${messageCount} messages will be erased, including this guide’s messages and guide-join announcements in affected trip groups. Guide-only group access will be removed.`,
+        'The user account, independent trip memberships and unrelated chats are kept.',
+      );
+      if (financialBookings.length) impact.push(
+        `${financialBookings.length} guide bookings have financial history. Their payment references are retained privately for reconciliation. Deletion does not issue a refund.`,
       );
     }
   } else if (type === 'TRIP_BOOKING') {
@@ -184,6 +186,7 @@ export async function deletionPreview(tx: Tx, type: DeletionType, id: string) {
     canDelete: blockers.length === 0,
     confirmation: `DELETE ${id}`,
     fingerprint: digest(row),
+    ...(deletingGuide ? { guideScope } : {}),
   };
 }
 
@@ -228,7 +231,7 @@ export async function deleteReviewedEntity(
     const guide = await tx.guideProfile.findUnique({ where: { userId: id }, select: { id: true } });
     if (guide) await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${guide.id} FOR UPDATE`;
   }
-  const preview = await deletionPreview(tx, type, id);
+  const preview = await deletionPreview(tx, type, id, type === 'GUIDE');
   if (preview.fingerprint !== fingerprint)
     throw new ApiError(409, 'CONFLICT', 'The record changed. Review its current details before deleting.');
   if (!preview.canDelete) throw new ApiError(409, 'CONFLICT', preview.blockers.join(' '));
@@ -246,10 +249,8 @@ export async function deleteReviewedEntity(
     await tx.notification.deleteMany({ where: { tripId: id } });
     await tx.mapPin.deleteMany({ where: { type: 'GROUP', targetId: id } });
     await tx.trip.delete({ where: { id } });
-  } else if (type === 'GUIDE') {
-    const guide = await tx.guideProfile.findUniqueOrThrow({ where: { id }, select: { userId: true } });
-    await tx.mapPin.deleteMany({ where: { type: 'GUIDE', targetId: { in: [id, guide.userId] } } });
-    await tx.guideProfile.delete({ where: { id } });
+  } else if (type === 'GUIDE' && preview.guideScope) {
+    await removeGuideListing(tx, preview.guideScope);
   } else if (type === 'STORY') await tx.travelStory.delete({ where: { id } });
   else if (type === 'DESTINATION') await tx.destination.delete({ where: { id } });
   else if (type === 'TRIP_BOOKING') {
