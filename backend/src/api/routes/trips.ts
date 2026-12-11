@@ -1113,6 +1113,11 @@ router.post('/', async (req, res) => {
         data: { isGroup: true, name: data.name, tripId: trip.id },
       });
       await tx.chatRoomMember.create({ data: { chatRoomId: room.id, userId: user.id } });
+      const organizerName = [user.profile?.firstName, user.profile?.lastName].filter(Boolean).join(' ') || 'The organizer';
+      await tx.message.create({ data: {
+        chatRoomId: room.id, senderId: user.id, subjectUserId: user.id,
+        content: `${organizerName} joined the group as the organizer.`, isSystem: true, mediaType: 'NONE',
+      } });
 
       return { newTrip: trip, chatRoom: room };
     });

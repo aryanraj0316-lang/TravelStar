@@ -418,6 +418,12 @@ describe('manual UPI payouts', () => {
     expect(adminOrder).toMatchObject({ paymentMode: 'TEST', amount: '2000.00', organizerShare: '1900.00' });
     expect(adminOrder.settlement).toMatchObject({ canRecord: false, amount: null });
     expect(adminOrder.passengers[0]).not.toHaveProperty('idNumber');
+    const inboxPath = '/admin/notifications';
+    expect((await ledger(organizer.token, inboxPath)).status).toBe(403);
+    const inbox = await ledger(ownerSession.body.data.token, inboxPath);
+    expect(inbox.body.data.items).toEqual(expect.arrayContaining([expect.objectContaining({
+      entityType: 'PAYMENT', entityId: payoutId, kind: 'PAYMENT_CAPTURED', amount: '2000', paymentMode: 'TEST', readAt: null,
+    })]));
     const unreadPath = '/admin/unread-payments';
     const seen = (token: string) => request(app).post(`/api/v1/payouts${unreadPath}/seen`)
       .set(auth(token)).send({ ids: [payoutId] });
@@ -430,6 +436,10 @@ describe('manual UPI payouts', () => {
     expect((await seen(ownerToken)).status).toBe(200);
     expect((await seen(ownerToken)).status).toBe(200);
     expect((await ledger(ownerToken, unreadPath)).body.data.count).toBe(unreadBefore - 1);
+    const reviewedInbox = await ledger(ownerSession.body.data.token, inboxPath);
+    expect(reviewedInbox.body.data.items).toEqual(expect.arrayContaining([expect.objectContaining({
+      entityId: payoutId, kind: 'PAYMENT_CAPTURED', readAt: expect.any(String), actionRequired: true,
+    })]));
     expect((await newPayments()).body.data.items.some((item: { id: string }) => item.id === payoutId)).toBe(false);
     for (const [section, id] of [['users', traveller.userId], ['organizers', organizer.userId], ['trips', trip.id]]) {
       const directory = await ledger(ownerToken, `/admin/directory?section=${section}&search=${id}`);

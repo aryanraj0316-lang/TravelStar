@@ -1,3 +1,4 @@
+import { ChatUnreadTracker } from '@/lib/chat-unread';
 import { SEEN_APPROVALS_KEY, needsOrganizerAction, countUnseenOrganizerRequests } from '@/lib/organizer-badge';
 import { readStoryMedia } from '@/lib/story-upload';
 import { uploadFileToUrl } from '@/lib/upload';
@@ -12,7 +13,7 @@ import { toast, errorToastMessage } from '@/lib/feedback';
 import { enqueueMutation, registerMutationHandler } from '@/lib/offline-mutation-queue';
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { AppState } from 'react-native';
-import { router } from 'expo-router';
+import { router, usePathname } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/query-keys';
 import { prefetchLaunchData } from '@/lib/prefetch-launch';
@@ -330,6 +331,7 @@ interface AppContextType {
   onlineUserIds: Set<string>;
   clearChatUnread: () => void;
   checkUnreadChats: () => void;
+  markChatRoomRead: (roomId: string) => Promise<void>;
   checkUnreadNotifications: () => void;
   hasUnreadNotification: boolean;
   setHasUnreadNotification: (hasUnread: boolean) => void;
@@ -361,6 +363,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [joinRequestStatuses, setJoinRequestStatuses] = useState<Map<string, JoinRequestSummary>>(new Map());
   const [pendingRequestsCount, setPendingRequestsCount] = useState<number>(0);
   const [hasUnreadChat, setHasUnreadChat] = useState<boolean>(false);
+  const unreadTracker = useRef(new ChatUnreadTracker());
+  const readInFlight = useRef(new Map<string, Promise<void>>());
+  const readAgain = useRef(new Set<string>());
+  const pathname = usePathname();
   // User ids with a live socket connection right now. Fed by a snapshot on
   // connect plus deltas, so "online" means actually connected rather than
   // being inferred from a seat count.
@@ -474,6 +480,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPendingRequestsCount(0);
     setActiveRoomId(null);
     setMessages([]);
+    unreadTracker.current.reset();
+    readInFlight.current.clear();
+    readAgain.current.clear();
+    profileIdRef.current = '';
     setHasUnreadChat(false);
     setSosAlerts([]);
     setProfile(GUEST_PROFILE);
@@ -709,9 +719,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
   }, [isLoggedIn]);
 
-  const clearChatUnread = useCallback(() => {
-    setHasUnreadChat(false);
-  }, []);
 
   const clearNotificationUnread = useCallback(() => {
     setHasUnreadNotification(false);
@@ -779,29 +786,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }), [isLoggedIn, profile.id, refreshTrips, reloadJoinRequests, refreshSosAlerts]);
 
   const checkUnreadChats = useCallback(() => {
-    if (!isLoggedIn) return;
-    apiService
-      .getChats()
-      .then((rooms) => {
-        if (rooms && rooms.length > 0) {
-          organizerInquiryRoomIdsRef.current = new Set(
-            rooms.filter((r) => isOrganizerEnquiry(r)).map((r) => r.id),
-          );
-          // A pre-join enquiry thread where *this* user is the trip's
-          // organizer never surfaces in the Chat tab (it lives in the
-          // organizer portal's Chats & Approvals tab instead), so it must
-          // not light up the Chat tab's unread badge either — otherwise the
-          // badge would point at a room the tab never shows.
-          const hasUnread = rooms.some(
-            (r: ChatRoomSummary) => r.unreadCount > 0 && r.id !== activeRoomId && !isOrganizerEnquiry(r),
-          );
-          setHasUnreadChat(hasUnread);
-        } else {
-          setHasUnreadChat(false);
+    if (!isLoggedIn || !profile.id || profileIdRef.current !== profile.id) return;
+    const ticket = unreadTracker.current.beginSnapshot();
+    apiService.getChats().then(rooms => {
+      const visible = (rooms ?? []).filter(room => !isOrganizerEnquiry(room));
+      if (unreadTracker.current.applySnapshot(visible, ticket)) {
+        organizerInquiryRoomIdsRef.current = new Set((rooms ?? []).filter(isOrganizerEnquiry).map(room => room.id));
+        setHasUnreadChat(unreadTracker.current.hasUnread);
+        queryClient.setQueryData(queryKeys.chats(), rooms ?? []);
+      }
+    }).catch(e => logger.warn('[Chats] Unread check failed:', e));
+  }, [isLoggedIn, profile.id, isOrganizerEnquiry]);
+  const markChatRoomRead = useCallback((roomId: string): Promise<void> => {
+    if (!isLoggedIn || !profile.id || profileIdRef.current !== profile.id) return Promise.resolve();
+    const current = readInFlight.current.get(roomId);
+    if (current) { readAgain.current.add(roomId); return current; }
+    const account = profile.id;
+    unreadTracker.current.beginRead(roomId);
+    setHasUnreadChat(unreadTracker.current.hasUnread);
+    const pending = (async () => {
+      try {
+        do { readAgain.current.delete(roomId); await apiService.markChatRead(roomId); }
+        while (readAgain.current.has(roomId) && profileIdRef.current === account);
+      } finally {
+        if (profileIdRef.current === account) {
+          readInFlight.current.delete(roomId);
+          readAgain.current.delete(roomId);
+          unreadTracker.current.finishRead(roomId);
+          setHasUnreadChat(unreadTracker.current.hasUnread);
+          checkUnreadChats(); checkUnreadNotifications();
+          void queryClient.invalidateQueries({ queryKey: queryKeys.notifications() });
         }
-      })
-      .catch((e) => logger.warn('[Chats] Unread check failed:', e));
-  }, [isLoggedIn, activeRoomId, isOrganizerEnquiry]);
+      }
+    })();
+    readInFlight.current.set(roomId, pending);
+    return pending;
+  }, [isLoggedIn, profile.id, checkUnreadChats, checkUnreadNotifications]);
+  const clearChatUnread = checkUnreadChats;
+  useEffect(() => {
+    unreadTracker.current.reset();
+    void Promise.resolve().then(checkUnreadChats);
+    if (!isLoggedIn || !profile.id) return;
+    const timer = setInterval(() => {
+      if (AppState.currentState !== 'active') return;
+      void socketService.connect();
+      checkUnreadChats();
+    }, 20_000);
+    return () => { clearInterval(timer); unreadTracker.current.reset(); };
+  }, [isLoggedIn, profile.id, checkUnreadChats]);
+  useEffect(() => eventBus.on('chatConnectionRestored', checkUnreadChats), [checkUnreadChats]);
+  useEffect(() => {
+    activeTabNameRef.current = pathname === '/chat' ? 'chat' : pathname;
+    checkUnreadChats();
+  }, [pathname, checkUnreadChats]);
 
   useEffect(() => {
     const unsub = eventBus.on('tabChanged', (name: string) => {
@@ -944,10 +981,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       organizerInquiryRoomIdsRef.current = new Set(
         rooms.filter((r) => isOrganizerEnquiry(r)).map((r) => r.id),
       );
-      const hasUnread = rooms.some((r) => r.unreadCount > 0 && !isOrganizerEnquiry(r));
-      if (hasUnread) {
-        setHasUnreadChat(true);
-      }
+      checkUnreadChats();
     });
 
     refreshTrips();
@@ -990,10 +1024,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           organizerInquiryRoomIdsRef.current.add(data.roomId);
         }
         if (!isOwn && !isSystem && !isMyOrganizerInquiryRoom) {
-          if (data.roomId !== activeRoomId || activeTabNameRef.current !== 'chat') {
-            setHasUnreadChat(true);
+          if (!unreadTracker.current.matches(data.roomId, activeRoomId) || activeTabNameRef.current !== 'chat' || AppState.currentState !== 'active') {
+            unreadTracker.current.receive(data.roomId);
+            setHasUnreadChat(unreadTracker.current.hasUnread);
 
-            eventBus.emit('inAppNotification', {
+            if (!data.guideAssignmentId) eventBus.emit('inAppNotification', {
               id: data.message.id || `msg-${Date.now()}`,
               title: data.message.senderName || 'New Message',
               content:
@@ -1006,6 +1041,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               chatRoomId: data.roomId,
               category: 'CHAT_MESSAGE',
             });
+          } else {
+            void markChatRoomRead(data.roomId).catch(e => logger.warn('[Chat] Live read failed:', e));
           }
         }
       }
@@ -1076,8 +1113,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     });
 
-    const unsubAddedToChat = socketService.onAddedToChat((data) => {
-      setHasUnreadChat(true);
+    const unsubAddedToChat = socketService.onAddedToChat(() => {
+      checkUnreadChats();
       refreshTrips();
       reloadJoinRequests();
     });
@@ -1085,6 +1122,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsubNotification = socketService.onNotification((data) => {
       // Refresh notification badge count
       checkUnreadNotifications();
+      if (data.category === 'GUIDE_MESSAGE') checkUnreadChats();
       // A booking's status (payment verified, allocated/confirmed,
       // rejected, refunded) changes on the server; every one of those sends
       // a trip notification, so refetch on any of them — otherwise
@@ -1101,6 +1139,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Keep an already-open Notifications & Alerts list live.
       queryClient.invalidateQueries({ queryKey: queryKeys.notifications() });
       // Show in-app banner (component handles navigation)
+      if (data.category === 'GUIDE_MESSAGE' && data.chatRoomId === activeRoomId && activeTabNameRef.current === 'chat') return;
       eventBus.emit('inAppNotification', {
         id: data.id || `notif-${Date.now()}`,
         title: data.title || 'Notification',
@@ -1158,7 +1197,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubRoomJoinError();
       unsubResolveSOSError();
     };
-  }, [activeRoomId, isLoggedIn, profile.id, refreshTrips, reloadJoinRequests, reloadIncomingRequestsCount, checkUnreadNotifications]);
+  }, [activeRoomId, isLoggedIn, profile.id, refreshTrips, reloadJoinRequests, reloadIncomingRequestsCount, checkUnreadNotifications, checkUnreadChats, markChatRoomRead]);
 
   // The isLoggedIn===false branch is adjusted during render (see profile.tsx
   // and the role-sync effect above for the same pattern) rather than in the
@@ -1705,6 +1744,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       onlineUserIds,
       clearChatUnread,
       checkUnreadChats,
+      markChatRoomRead,
       checkUnreadNotifications,
       hasUnreadNotification,
       setHasUnreadNotification,
@@ -1748,6 +1788,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       onlineUserIds,
       clearChatUnread,
       checkUnreadChats,
+      markChatRoomRead,
       checkUnreadNotifications,
       hasUnreadNotification,
       setHasUnreadNotification,

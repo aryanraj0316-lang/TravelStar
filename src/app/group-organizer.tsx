@@ -4035,34 +4035,37 @@ export default function GroupOrganizerScreen() {
                                   const removeKey = `${stop.id}:${g.guideProfileId}`;
                                   return (
                                     <View key={g.guideProfileId} style={styles.assignedGuideChip}>
-                                      <View style={{ flex: 1 }}>
-                                        <Text style={styles.assignedGuideName}>{g.name}</Text>
-                                        <Text style={styles.memberNoMetaText}>{(g.status ?? 'NEEDS_REVIEW').replaceAll('_', ' ')}{g.amount ? ` · Fee ${formatINR(g.amount, { showPaise: true })}` : ''}</Text>
-                                        {g.status === 'PENDING' && g.customAmount != null ? <>
-                                          <Text style={styles.assignedGuideName}>Custom rate: {formatINR(g.customAmount)}</Text>
-                                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
-                                            <Button label="Accept custom rate" disabled={!!assigningGuideKey} onPress={() => void decideCustomGuideRate(g, 'ACCEPTED')} />
-                                            <Button label="Decline rate" disabled={!!assigningGuideKey} onPress={() => void decideCustomGuideRate(g, 'DECLINED')} />
-                                          </View>
-                                        </> : null}
-                                        {g.assignmentId ? <Button label="Chat with guide" onPress={() => void chatWithGuide(g.assignmentId!)} /> : null}
-                                        {g.note ? (
-                                          <Text style={styles.memberNoMetaText}>{g.note}</Text>
-                                        ) : null}
+                                      <View style={styles.guideCardHeader}>
+                                        <View style={{ flex: 1, gap: 4 }}>
+                                          <Text style={styles.assignedGuideName}>{g.name}</Text>
+                                          <Text style={[styles.guideCardStatus, g.status === 'ACCEPTED' && styles.guideCardAccepted]}>
+                                            {g.status === 'ACCEPTED' ? 'Confirmed' : g.status === 'PENDING' && g.customAmount != null ? 'Counteroffer' : g.status === 'PENDING' ? 'Awaiting response' : (g.status ?? 'NEEDS_REVIEW').replaceAll('_', ' ')}
+                                          </Text>
+                                        </View>
+                                        <TouchableOpacity
+                                          onPress={() => void handleUnassignGuide(stop.id, g.guideProfileId)}
+                                          disabled={assigningGuideKey === removeKey}
+                                          style={styles.removeGuideBtn}
+                                          accessibilityRole="button"
+                                          accessibilityLabel={t('groupOrganizer.removeGuide')}
+                                        >
+                                          {assigningGuideKey === removeKey ? <ActivityIndicator size="small" color={C.textSec} /> : <X size={16} color={C.textSec} />}
+                                        </TouchableOpacity>
                                       </View>
-                                      <TouchableOpacity
-                                        onPress={() => handleUnassignGuide(stop.id, g.guideProfileId)}
-                                        disabled={assigningGuideKey === removeKey}
-                                        style={styles.removeGuideBtn}
-                                        accessibilityRole="button"
-                                        accessibilityLabel={t('groupOrganizer.removeGuide')}
-                                      >
-                                        {assigningGuideKey === removeKey ? (
-                                          <ActivityIndicator size="small" color={C.textSec} />
-                                        ) : (
-                                          <X size={13} color={C.textSec} />
-                                        )}
-                                      </TouchableOpacity>
+                                      {g.amount != null || g.customAmount != null ? (
+                                        <View style={styles.guideCardFees}>
+                                          {g.amount != null ? <View style={styles.guideCardFee}><Text style={styles.memberNoMetaText}>{g.status === 'ACCEPTED' ? 'Agreed fee' : 'Offered fee'}</Text><Text style={styles.assignedGuideName}>{formatINR(g.amount, { showPaise: true })}</Text></View> : null}
+                                          {g.customAmount != null ? <View style={[styles.guideCardFee, styles.guideCardCounter]}><Text style={styles.memberNoMetaText}>Custom rate</Text><Text style={styles.assignedGuideName}>{formatINR(g.customAmount, { showPaise: true })}</Text></View> : null}
+                                        </View>
+                                      ) : null}
+                                      {g.note ? <Text style={styles.memberNoMetaText}>{g.note}</Text> : null}
+                                      <View style={styles.guideCardActions}>
+                                        {g.status === 'PENDING' && g.customAmount != null ? <>
+                                          <Button size="sm" label="Accept custom rate" disabled={!!assigningGuideKey} onPress={() => void decideCustomGuideRate(g, 'ACCEPTED')} />
+                                          <Button size="sm" variant="secondary" label="Decline rate" disabled={!!assigningGuideKey} onPress={() => void decideCustomGuideRate(g, 'DECLINED')} />
+                                        </> : null}
+                                        {g.assignmentId ? <Button size="sm" variant="ghost" label="Chat with guide" icon={<MessageSquare size={15} color={C.blueText} />} onPress={() => void chatWithGuide(g.assignmentId!)} /> : null}
+                                      </View>
                                     </View>
                                   );
                                 })}
@@ -8485,22 +8488,15 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: C.white,
   },
-  assignedGuideChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: C.cardAlt,
-    borderWidth: 1,
-    borderColor: C.border,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    gap: 8,
-  },
-  assignedGuideName: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: C.text,
-  },
+  assignedGuideChip: { backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 10, padding: 12, gap: 8 },
+  guideCardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  guideCardStatus: { fontSize: 12, fontWeight: '600', color: '#854d0e', backgroundColor: '#fef3c7', paddingVertical: 3, paddingHorizontal: 7, borderRadius: 5, alignSelf: 'flex-start' },
+  guideCardAccepted: { color: '#166534', backgroundColor: '#dcfce7' },
+  guideCardFees: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  guideCardFee: { flexGrow: 1, flexBasis: 105, backgroundColor: C.cardAlt, borderRadius: 7, padding: 9, gap: 3 },
+  guideCardCounter: { backgroundColor: '#fffbeb' },
+  guideCardActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+  assignedGuideName: { fontSize: 14, fontWeight: '700', color: C.text },
   removeGuideBtn: {
     width: MIN_TOUCH_TARGET,
     height: MIN_TOUCH_TARGET,

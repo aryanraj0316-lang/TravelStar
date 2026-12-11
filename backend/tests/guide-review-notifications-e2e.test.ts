@@ -78,6 +78,7 @@ test('new applications create a private admin alert and a persistent applicant a
   expect(inbox.status).toBe(200);
   expect(inbox.headers['cache-control']).toContain('no-store');
   expect(inbox.body.data.count).toBe(baseline + 1);
+  expect(inbox.body.data.attention.guides).toBeGreaterThan(0);
   expect(inbox.body.data.items.some((n: { id: string }) => n.id === notice.id)).toBe(true);
   expect(JSON.stringify(inbox.body)).not.toContain(guideIdentityFixture().documentNumber);
   expect(JSON.stringify(inbox.body)).not.toContain(guideIdentityFixture().document.base64);

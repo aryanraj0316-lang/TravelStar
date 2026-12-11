@@ -153,7 +153,7 @@ export function routeForNotificationData(data: Record<string, unknown> | undefin
     case 'alerts':
       return '/monsoon-advisory';
     case 'chat':
-      return '/chat';
+      return typeof data?.chatRoomId === 'string' ? `/chat?roomId=${encodeURIComponent(data.chatRoomId)}` : '/chat';
     // The payment screen is useless without the request it is collecting
     // for, so a payload missing it goes to the user's bookings rather than
     // opening a screen that can only show an error.

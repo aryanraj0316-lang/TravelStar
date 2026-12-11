@@ -202,8 +202,8 @@ export async function decideGuideAssignment(
     where: { id: assignmentId },
     data: { status: decision, ...(decision === 'DECLINED' ? { customAmount: null } : {}), decisionAt: new Date(), revision: randomUUID() },
   });
-  if (decision === 'ACCEPTED') await ensureGuideGroup(tx, context.stop.tripId, userId);
-  return updated;
+  const groupJoin = decision === 'ACCEPTED' ? await ensureGuideGroup(tx, context.stop.tripId, userId, true) : null;
+  return { updated, groupJoin };
 }
 
 export async function changeGuideRate(
@@ -237,10 +237,11 @@ export async function changeGuideRate(
     const amount = new Decimal(action.amount);
     if (amount.lt(0) || amount.gt(10_000_000) || amount.decimalPlaces() > 2)
       throw new ApiError(400, 'VALIDATION_FAILED', 'Enter a valid trip fee with at most two decimal places.');
-    return tx.tripTimelineStopGuide.update({
+    const updated = await tx.tripTimelineStopGuide.update({
       where: { id: assignmentId },
       data: { customAmount: amount, revision: randomUUID() },
     });
+    return { updated, groupJoin: null };
   }
   if (current.customAmount === null)
     throw new ApiError(409, 'CONFLICT', 'There is no custom rate awaiting your decision.');
@@ -262,6 +263,6 @@ export async function changeGuideRate(
       decisionAt: new Date(),
     },
   });
-  if (action.decision === 'ACCEPTED') await ensureGuideGroup(tx, context.stop.tripId, row.guideProfile.userId);
-  return updated;
+  const groupJoin = action.decision === 'ACCEPTED' ? await ensureGuideGroup(tx, context.stop.tripId, row.guideProfile.userId, true) : null;
+  return { updated, groupJoin };
 }

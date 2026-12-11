@@ -1,3 +1,4 @@
+import { createAdminNotice } from '../../services/admin-notifications';
 import { createGuideNotice, deliverGuideNotice } from '../../services/guide-review-notifications';
 import { Router } from 'express';
 import { userRecordSources } from '../../services/admin-user-records';
@@ -183,24 +184,49 @@ router.get('/admin/notifications', async (req, res) => {
   if (!req.user?.portalAdmin) return fail(res, 403, 'FORBIDDEN', 'Sign in through the owner admin portal to view notifications.');
   res.set('Cache-Control', 'no-store');
   const { after } = z.object({ after: z.string().uuid().optional() }).parse(req.query);
-  const [count, rows] = await Promise.all([
+  const [count, rows, pendingGuides, pendingPayouts, openReports, unreadGuideAlerts] = await Promise.all([
     prisma.adminNotification.count({ where: { readAt: null } }),
     prisma.adminNotification.findMany({ take: 26, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       ...(after ? { cursor: { id: after }, skip: 1 } : {}),
-      include: { guideProfile: { select: { verifiedStatus: true, user: { select: { profile: { select: { firstName: true, lastName: true } } } } } } },
+      include: { guideProfile: { select: { id: true, archivedAt: true, identitySubmittedAt: true, verifiedStatus: true, user: { select: { profile: { select: { firstName: true, lastName: true } } } } } } },
     }),
+    prisma.guideProfile.count({ where: { verifiedStatus: 'PENDING', identitySubmittedAt: { not: null }, archivedAt: null } }),
+    prisma.tripPaymentOrder.count({ where: { ...payable, payoutSentAt: null, razorpayTransferId: null, payoutStatus: null } }),
+    prisma.safetyReport.count({ where: { status: 'OPEN' } }),
+    prisma.adminNotification.count({ where: { entityType: 'GUIDE', readAt: null } }),
   ]);
-  const items = rows.slice(0, 25).map(({ guideProfile, ...row }) => ({ ...row,
-    applicantName: guideProfile.user.profile ? `${guideProfile.user.profile.firstName} ${guideProfile.user.profile.lastName}`.trim() : 'Guide applicant',
-    guideStatus: guideProfile.verifiedStatus,
-  }));
-  return res.json({ ok: true, data: { count, items, next: rows.length > 25 ? items.at(-1)!.id : null } });
+  const visible = rows.slice(0, 25);
+  const paymentIds = visible.filter(row => row.entityType === 'PAYMENT').map(row => row.entityId!);
+  const reportIds = visible.filter(row => row.entityType === 'SAFETY_REPORT').map(row => row.entityId!);
+  const [payments, reports] = await Promise.all([
+    prisma.tripPaymentOrder.findMany({ where: { id: { in: paymentIds } }, select: { id: true, status: true, amount: true, organizerAmount: true, paymentMode: true, payoutSentAt: true, payoutUpiId: true, refundStatus: true, joinRequest: { select: { trip: { select: { name: true } } } }, user: { select: { profile: { select: { firstName: true, lastName: true } } } } } }),
+    prisma.safetyReport.findMany({ where: { id: { in: reportIds } }, select: { id: true, status: true, subjectUserId: true, reason: true, kind: true } }),
+  ]);
+  const items = visible.map(({ guideProfile, ...row }) => {
+    const payment = payments.find(p => p.id === row.entityId), report = reports.find(r => r.id === row.entityId);
+    const person = guideProfile?.user.profile ?? payment?.user.profile;
+    return { ...row, entityId: row.entityId ?? row.guideProfileId,
+      applicantName: person ? [person.firstName, person.lastName].filter(Boolean).join(' ') : row.entityType === 'SAFETY_REPORT' ? 'Safety review' : 'Account record',
+      guideStatus: guideProfile?.verifiedStatus ?? null,
+      context: payment?.joinRequest.trip.name ?? (report ? report.kind + ' / ' + report.reason : null),
+      amount: payment?.amount.toString() ?? null, paymentMode: payment?.paymentMode ?? null,
+      status: guideProfile?.archivedAt ? 'ARCHIVED' : guideProfile?.verifiedStatus ?? payment?.status ?? report?.status ?? 'UNAVAILABLE',
+      available: Boolean(guideProfile || payment || report),
+      actionRequired: guideProfile ? !guideProfile.archivedAt && guideProfile.verifiedStatus === 'PENDING' && Boolean(guideProfile.identitySubmittedAt) : payment ? Boolean(payment.payoutUpiId && !payment.payoutSentAt && Number(payment.organizerAmount) > 0 && ['CAPTURED', 'PARTIALLY_REFUNDED'].includes(payment.status)) : report?.status === 'OPEN',
+      targetUserId: report?.subjectUserId ?? null,
+    };
+  });
+  return res.json({ ok: true, data: { count, items, attention: { guides: pendingGuides, payouts: pendingPayouts, reports: openReports, total: pendingGuides + pendingPayouts + openReports }, unreadGuideAlerts, next: rows.length > 25 ? items.at(-1)!.id : null } });
 });
 router.post('/admin/notifications/read', async (req, res) => {
   if (!req.user?.portalAdmin) return fail(res, 403, 'FORBIDDEN', 'Sign in through the owner admin portal to manage notifications.');
   res.set('Cache-Control', 'no-store');
   const { ids } = z.object({ ids: z.array(z.string().uuid()).min(1).max(50) }).strict().parse(req.body);
-  await prisma.adminNotification.updateMany({ where: { id: { in: ids }, readAt: null }, data: { readAt: new Date() } });
+  await prisma.$transaction(async tx => {
+    const payments = await tx.adminNotification.findMany({ where: { id: { in: ids }, entityType: 'PAYMENT', kind: 'PAYMENT_CAPTURED' }, select: { entityId: true } });
+    await tx.adminNotification.updateMany({ where: { id: { in: ids }, readAt: null }, data: { readAt: new Date() } });
+    await tx.tripPaymentOrder.updateMany({ where: { id: { in: payments.flatMap(p => p.entityId ? [p.entityId] : []) }, ownerSeenAt: null }, data: { ownerSeenAt: new Date() } });
+  });
   return res.json({ ok: true, data: { saved: true } });
 });
 
@@ -218,6 +244,7 @@ router.post('/admin/unread-payments/seen', async (req, res) => {
     where: { ...unseenPayments, id: { in: parsed.data.ids } },
     data: { ownerSeenAt: new Date() },
   });
+  await prisma.adminNotification.updateMany({ where: { entityType: 'PAYMENT', entityId: { in: parsed.data.ids }, kind: 'PAYMENT_CAPTURED', readAt: null }, data: { readAt: new Date() } });
   return res.json({ ok: true, data: { saved: true } });
 });
 
@@ -241,7 +268,7 @@ router.get('/admin', async (req, res) => {
       filters[filter],
       ...(search ? [{
         OR: [
-          { razorpayOrderId: contains }, { razorpayPaymentId: contains }, { payoutReference: contains },
+          { id: contains }, { razorpayOrderId: contains }, { razorpayPaymentId: contains }, { payoutReference: contains },
           { verificationToken: contains }, { settlementReference: contains }, { payoutUpiId: contains },
           { user: { email: contains } }, { user: { phoneNumber: contains } },
           { user: { profile: { firstName: contains } } }, { user: { profile: { lastName: contains } } },
@@ -982,9 +1009,13 @@ router.post('/manual/:orderId', async (req, res) => {
             return { count: recorded };
           });
         case 'received':
-          return prisma.tripPaymentOrder.updateMany({
+          return prisma.$transaction(async tx => {
+          const result = await tx.tripPaymentOrder.updateMany({
             where: { ...where, payoutSentAt: { not: null }, payoutReceivedAt: null, joinRequest: { trip: { creatorId: userId } } },
             data: { payoutReceivedAt: new Date() },
+          });
+          if (result.count) await createAdminNotice(tx, { entityType: 'PAYMENT', entityId: req.params.orderId!, kind: 'PAYOUT_RECEIVED', title: 'Organizer confirmed payout receipt', content: 'The organizer acknowledged the recorded UPI payout. Open the payment record for reconciliation.', dedupeKey: `payout-received:${req.params.orderId}` });
+          return result;
           });
       }
     })();

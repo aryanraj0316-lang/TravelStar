@@ -1,4 +1,7 @@
 import request from 'supertest';
+import { createServer } from 'node:http';
+import { io as connect, type Socket } from 'socket.io-client';
+import { createSocketServer } from '../src/socket-server';
 import { randomUUID } from 'crypto';
 import app from '../src/app';
 import prisma from '../src/services/db';
@@ -391,6 +394,17 @@ test('custom rates need organizer approval and add a Guide to the group without 
   expect(trip.availableSeats).toBe(3);
   expect(await prisma.tripMember.count({ where: { tripId: trip.id, userId: f.guideUser.id } })).toBe(0);
   const roomId = trip.chatRoom!.id;
+  const roomForGuide = async () => {
+    const inbox = await request(app).get('/api/v1/chats').set(auth(f.guideUser.token));
+    expect(inbox.status).toBe(200);
+    return inbox.body.data.find((room: { id: string }) => room.id === roomId);
+  };
+  expect((await roomForGuide()).unreadCount).toBe(1);
+  const history = await request(app).get(`/api/v1/chats/${roomId}/messages`).set(auth(f.owner.token));
+  expect(history.status).toBe(200);
+  expect(history.body.data.filter((message: { content: string }) => message.content.endsWith('joined the group as a guide.'))).toHaveLength(1);
+  expect((await request(app).post(`/api/v1/chats/${roomId}/read`).set(auth(f.guideUser.token)).send({})).status).toBe(200);
+  expect((await roomForGuide()).unreadCount).toBe(0);
   const details = await request(app).get(`/api/v1/chats/${roomId}`).set(auth(f.guideUser.token));
   expect(details.status).toBe(200);
   expect(details.body.data.members.find((m: { id: string }) => m.id === f.guideUser.id).role).toBe('Guide');
@@ -550,7 +564,31 @@ test('guide proposal messages are unread for the separate organizer account, not
   const opened = await request(app).post(`/api/v1/guides/assignments/${sent.body.data.id}/chat`).set(auth(f.guideUser.token)).send({});
   expect(opened.status).toBe(200);
   const roomId = opened.body.data.chatRoomId;
-  await prisma.message.create({ data: { chatRoomId: roomId, senderId: f.guideUser.id, content: 'Synthetic guide proposal reply', mediaType: 'NONE' } });
+  const http = createServer(app);
+  const io = createSocketServer(http);
+  const clients: Socket[] = [];
+  try {
+    await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+    const { port } = http.address() as { port: number };
+    async function connectAccount(token: string) {
+      const socket = connect(`http://127.0.0.1:${port}`, { auth: { token }, transports: ['websocket'], forceNew: true });
+      clients.push(socket);
+      await new Promise<void>((resolve, reject) => { socket.once('connect', resolve); socket.once('connect_error', reject); });
+      return socket;
+    }
+    const [organizer, guide] = await Promise.all([connectAccount(f.owner.token), connectAccount(f.guideUser.token)]);
+    const notice = new Promise<{ category: string; chatRoomId: string }>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Organizer did not receive the guide chat alert')), 5000);
+      organizer.once('notificationReceived', data => { clearTimeout(timer); resolve(data); });
+    });
+    guide.emit('sendMessage', { chatRoomId: roomId, content: 'Synthetic guide proposal reply' });
+    expect(await notice).toMatchObject({ category: 'GUIDE_MESSAGE', chatRoomId: roomId });
+  } finally {
+    clients.forEach(client => client.disconnect());
+    await new Promise<void>(resolve => io.close(() => resolve()));
+  }
+  expect(await prisma.notification.count({ where: { userId: f.owner.id, chatRoomId: roomId, category: 'GUIDE_MESSAGE', unread: true } })).toBe(1);
+  expect(await prisma.notification.count({ where: { userId: f.guideUser.id, chatRoomId: roomId, category: 'GUIDE_MESSAGE' } })).toBe(0);
   const recipient = await request(app).get('/api/v1/chats').set(auth(f.owner.token));
   const sender = await request(app).get('/api/v1/chats').set(auth(f.guideUser.token));
   expect(recipient.status).toBe(200);
@@ -562,6 +600,7 @@ test('guide proposal messages are unread for the separate organizer account, not
   expect((await request(app).post(`/api/v1/chats/${roomId}/read`).set(auth(f.owner.token)).send({})).status).toBe(200);
   const read = await request(app).get('/api/v1/chats').set(auth(f.owner.token));
   expect(read.body.data.find((r: { id: string }) => r.id === roomId).unreadCount).toBe(0);
+  expect(await prisma.notification.count({ where: { userId: f.owner.id, chatRoomId: roomId, category: 'GUIDE_MESSAGE', unread: true } })).toBe(0);
 });
 
 test('cancelling an independent traveller booking preserves accepted guide access and returns only the traveller seat', async () => {

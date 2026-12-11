@@ -1,3 +1,4 @@
+import type { AdminNotificationTarget } from '@/types/api';
 import { QueryClient, QueryClientProvider, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import React, { useEffect, useState } from 'react';
 import { Button, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
@@ -559,13 +560,13 @@ function UserTripsPanel({ token, userId, onSignOut }: { token: string; userId: s
   );
 }
 
-function UserRecordScreen({ userId, token, bookingId, onBack, onSignOut, onDemoMenu, notificationControl }: {
-  userId: string; token: string; bookingId?: string | undefined; onBack: () => void; onSignOut: () => void; notificationControl?: React.ReactNode;
+function UserRecordScreen({ userId, token, bookingId, onBack, onSignOut, onDemoMenu, notificationControl, reportId }: {
+  userId: string; token: string; bookingId?: string | undefined; onBack: () => void; onSignOut: () => void; notificationControl?: React.ReactNode; reportId?: string | undefined;
   onDemoMenu: (event: any, target: Omit<DemoTarget, 'x' | 'y'>) => void;
 }) {
-  const [group, setGroup] = useState<UserGroup>(bookingId ? 'Travel' : 'Account');
-  const [section, setSection] = useState(bookingId ? 'joinRequests' : 'overview');
-  const [recordId, setRecordId] = useState<string | null>(bookingId ?? null);
+  const [group, setGroup] = useState<UserGroup>(reportId ? 'Safety' : bookingId ? 'Travel' : 'Account');
+  const [section, setSection] = useState(reportId ? 'reports' : bookingId ? 'joinRequests' : 'overview');
+  const [recordId, setRecordId] = useState<string | null>(reportId ?? bookingId ?? null);
   const overview = useQuery({
     queryKey: ['admin-user', userId], queryFn: () => apiService.getAdminUserOverview(token, userId),
   });
@@ -908,6 +909,7 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
   const desktop = useWindowDimensions().width >= 930;
   const [selectedUser, setSelectedUser] = useState<string | null>(null);
   const [selectedBooking, setSelectedBooking] = useState<string | null>(null);
+  const [selectedReport, setSelectedReport] = useState<string | null>(null);
   const management = useQuery({ queryKey: ['admin-management'], queryFn: () => apiService.getAdminManagement(token), enabled: section === 'management' });
   const demoComponents = useQuery({ queryKey: ['admin-demo-components'], queryFn: () => apiService.getAdminDemoComponents(token), enabled: section === 'management' });
   const [filter, setFilter] = useState<PaymentAdminFilter>('ALL');
@@ -923,8 +925,19 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
   });
   const unreadCount = unreadPayments.data?.count ?? 0;
   const adminNotifications = useAdminNotifications(token);
-  const guideUnreadCount = adminNotifications.data?.pages[0]?.count ?? 0;
-  const reviewGuideApplication = (id: string) => { setSelectedUser(null); setSelectedBooking(null); setSection('guides'); setSearch(id); setDraft(id); setExpanded(id); };
+  const attention = adminNotifications.data?.pages[0]?.attention;
+  const guideUnreadCount = Math.max(attention?.guides ?? 0, adminNotifications.data?.pages[0]?.unreadGuideAlerts ?? 0);
+  const reviewAdminRecord = (target: AdminNotificationTarget) => {
+    setSelectedReport(null); setSelectedUser(null); setSelectedBooking(null);
+    if (target.entityType === 'SAFETY_REPORT') {
+      if (target.targetUserId) { setSelectedUser(target.targetUserId); setSelectedReport(target.entityId); }
+      else setSection('management');
+      return;
+    }
+    setSection(target.entityType === 'PAYMENT' ? 'payments' : 'guides');
+    if (target.entityType === 'PAYMENT') setFilter(target.entityId ? 'ALL' : 'OPEN_PAYOUTS');
+    setSearch(target.entityId ?? ''); setDraft(target.entityId ?? ''); setExpanded(target.entityId);
+  };
   useEffect(() => { if (adminNotifications.error instanceof ApiError && [401, 403].includes(adminNotifications.error.statusCode ?? 0)) onSignOut(); }, [adminNotifications.error, onSignOut]);
   const payments = useInfiniteQuery({
     queryKey: ['payment-admin', filter, search],
@@ -936,7 +949,7 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
   });
   const markPaymentsSeen = useMutation({
     mutationFn: (ids: string[]) => apiService.markAdminPaymentsSeen(token, ids),
-    onSuccess: async () => { await Promise.all([unreadPayments.refetch(), payments.refetch()]); },
+    onSuccess: async () => { await Promise.all([unreadPayments.refetch(), payments.refetch(), adminNotifications.refetch()]); },
     onError: (error) => toast(errorToastMessage(error, 'Could not mark payments as seen.'), 'error'),
   });
   const directory = useInfiniteQuery({
@@ -981,7 +994,7 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
     const count = id === 'payments' ? unreadCount : id === 'guides' ? guideUnreadCount : 0;
     return (
       <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: section === id }}
-        accessibilityLabel={count ? `${label}, ${count} new` : label}
+        accessibilityLabel={count ? `${label}, ${count} awaiting attention` : label}
         style={[desktop ? styles.railLink : [styles.chip, styles.mobileNav], section === id && (desktop ? styles.railSelected : styles.selected)]}
         onPress={() => navigate(id as Section)}>
         {desktop ? <Icon size={17} color={section === id ? '#fff' : '#a9b9d4'} /> : null}
@@ -991,8 +1004,8 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
     );
   });
   if (selectedUser) return <>
-    <UserRecordScreen key={selectedUser} userId={selectedUser} bookingId={selectedBooking ?? undefined} token={token}
-      onBack={() => { setSelectedUser(null); setSelectedBooking(null); }} onSignOut={onSignOut} onDemoMenu={openDemoMenu} notificationControl={<AdminNotifications token={token} inbox={adminNotifications} reviewGuide={reviewGuideApplication} />} />
+    <UserRecordScreen key={`${selectedUser}:${selectedReport ?? ''}`} reportId={selectedReport ?? undefined} userId={selectedUser} bookingId={selectedBooking ?? undefined} token={token}
+      onBack={() => { setSelectedUser(null); setSelectedBooking(null); setSelectedReport(null); }} onSignOut={onSignOut} onDemoMenu={openDemoMenu} notificationControl={<AdminNotifications token={token} inbox={adminNotifications} reviewRecord={reviewAdminRecord} />} />
     <DemoContextMenu key={`${demoMenuTarget?.entityType}:${demoMenuTarget?.entityId}`} token={token} target={demoMenuTarget} close={() => setDemoMenuTarget(null)} deleted={finishDeletion}
       edit={() => { if (demoMenuTarget) setDemoEditorTarget(demoMenuTarget); setDemoMenuTarget(null); }} refresh={refreshDemoRows} />
     {demoEditorTarget ? <DemoAccessEditor token={token} target={demoEditorTarget} close={() => setDemoEditorTarget(null)}
@@ -1013,9 +1026,17 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
               <Text style={styles.title}>{sections[section]}</Text>
               <Text style={styles.body}>{sectionDescriptions[section]}</Text>
             </View>
-            <AdminNotifications token={token} inbox={adminNotifications} reviewGuide={reviewGuideApplication} />
+            <AdminNotifications token={token} inbox={adminNotifications} reviewRecord={reviewAdminRecord} />
             {desktop ? null : <Button title="Sign out" onPress={onSignOut} />}
           </View>
+          {attention?.total ? <View style={styles.attentionStrip}>
+            <Text style={styles.label}>Needs attention</Text>
+            <View style={styles.chips}>
+              {attention.guides ? <Pressable accessibilityRole="button" onPress={() => reviewAdminRecord({ entityType: 'GUIDE', entityId: null, targetUserId: null })}><Text style={styles.attentionText}>{attention.guides} guide review(s) pending</Text></Pressable> : null}
+              {attention.payouts ? <Pressable accessibilityRole="button" onPress={() => reviewAdminRecord({ entityType: 'PAYMENT', entityId: null, targetUserId: null })}><Text style={styles.attentionText}>{attention.payouts} payout(s) due</Text></Pressable> : null}
+              {attention.reports ? <Text style={styles.attentionText}>{attention.reports} safety report(s) pending</Text> : null}
+            </View>
+          </View> : null}
           {desktop ? null : <View style={styles.chips}>{navigation}</View>}
         {query.isError ? (
           <ScreenError title="Could not open admin" message={errorToastMessage(query.error, 'Check your connection and try again.')} onRetry={() => void query.refetch()} />
@@ -1127,7 +1148,7 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
                   <Text style={styles.demoMenuAction}>Actions · Demo / Delete</Text>
                 </Pressable>
                 {expanded === row.id ? <View style={styles.details}>
-                  {section === 'guides' ? <GuideReviewActions token={token} row={row} refresh={() => directory.refetch()} /> : null}
+                  {section === 'guides' ? <GuideReviewActions token={token} row={row} refresh={async () => { await Promise.all([directory.refetch(), adminNotifications.refetch()]); }} /> : null}
                   <Fields fields={row.fields} />
                   {typeof (row.fields.creatorId ?? row.fields.userId) === 'string' ? <Button title="Open related user record"
                     onPress={() => setSelectedUser(String(row.fields.creatorId ?? row.fields.userId))} /> : null}
@@ -1155,6 +1176,8 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
 }
 
 const styles = StyleSheet.create({
+  attentionStrip: { padding: 14, borderRadius: 10, borderWidth: 1, borderColor: '#fcd34d', backgroundColor: '#fffbeb', gap: 8 },
+  attentionText: { color: '#92400e', fontWeight: '600', paddingVertical: 12, fontSize: 13 },
   screen: { flex: 1, backgroundColor: '#f1f5f9' },
   content: { width: '100%', maxWidth: 1120, alignSelf: 'center', padding: 20, gap: 16 },
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16 },

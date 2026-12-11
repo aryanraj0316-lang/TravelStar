@@ -9,6 +9,7 @@ export interface InAppNotif {
 }
 
 interface EventMap {
+  chatConnectionRestored: undefined;
   profileChanged: { userId: string };
   guideListingsChanged: undefined;
   safetyChanged: undefined;

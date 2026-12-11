@@ -1,4 +1,6 @@
-import React, { useState } from 'react';
+import type { AdminNotificationTarget } from '@/types/api';
+import { formatINR } from '@/lib/money';
+import React, { useEffect, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import Bell from 'lucide-react-native/icons/bell';
@@ -12,31 +14,54 @@ export function useAdminNotifications(token: string) {
     queryFn: ({ pageParam }) => apiService.getAdminNotifications(token, pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.next ?? undefined,
-    refetchInterval: 15_000,
+    refetchInterval: 8_000,
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: 'always',
   });
 }
 export function AdminNotifications({
   token,
   inbox,
-  reviewGuide,
+  reviewRecord,
 }: {
   token: string;
   inbox: ReturnType<typeof useAdminNotifications>;
-  reviewGuide: (id: string) => void;
+  reviewRecord: (target: AdminNotificationTarget) => void;
 }) {
   const [open, setOpen] = useState(false),
     client = useQueryClient();
   const rows = inbox.data?.pages.flatMap((page) => page.items ?? []) ?? [],
     count = inbox.data?.pages[0]?.count ?? 0;
+  const attention = inbox.data?.pages[0]?.attention;
+  const pending = attention?.total ?? 0;
+  const latest = useRef<{ time: number; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    const page = inbox.data?.pages[0];
+    if (!page) return;
+    const time = Math.max(0, ...page.items.map((row) => Date.parse(row.createdAt)));
+    if (latest.current) {
+      const fresh = page.items.filter(
+        (row) => !row.readAt && Date.parse(row.createdAt) >= latest.current!.time && !latest.current!.ids.has(row.id),
+      );
+      if (fresh.length) toast(fresh.length === 1 ? fresh[0]!.title : fresh.length + ' new admin alerts', 'info');
+    }
+    latest.current = { time: Math.max(time, latest.current?.time ?? 0), ids: new Set(page.items.map((row) => row.id)) };
+  }, [inbox.data]);
   const markRead = useMutation({
     mutationFn: async (ids: string[]) => {
       for (let offset = 0; offset < ids.length; offset += 50)
         await apiService.markAdminNotificationsRead(token, ids.slice(offset, offset + 50));
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: ['admin-notifications'] }),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['admin-notifications'] }),
+        client.invalidateQueries({ queryKey: ['admin-unread-payments'] }),
+        client.invalidateQueries({ queryKey: ['payment-admin'] }),
+      ]);
+    },
     onError: (e) => toast(errorToastMessage(e, 'Could not mark these notifications as read.'), 'error'),
   });
-  const openGuide = async (id: string, noticeId: string, unread: boolean) => {
+  const openRecord = async (target: AdminNotificationTarget, noticeId: string, unread: boolean) => {
     if (unread) {
       try {
         await markRead.mutateAsync([noticeId]);
@@ -45,21 +70,22 @@ export function AdminNotifications({
       }
     }
     setOpen(false);
-    reviewGuide(id);
+    reviewRecord(target);
   };
   return (
     <>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Admin notifications, ${count} unread`}
+        accessibilityLabel={`Admin notifications, ${count} unread, ${pending} needing action`}
         onPress={() => setOpen(true)}
         style={s.trigger}
       >
         <Bell size={18} color="#1e3a8a" />
         <Text style={s.heading}>Notifications</Text>
-        {count ? (
+        {inbox.isError ? <Text style={s.pending}>Unavailable</Text> : null}
+        {count || pending ? (
           <Text accessibilityLiveRegion="polite" style={s.badge}>
-            {count > 99 ? '99+' : count}
+            {count ? (count > 99 ? '99+' : count) : pending + ' to do'}
           </Text>
         ) : null}
       </Pressable>
@@ -70,11 +96,44 @@ export function AdminNotifications({
               <View style={{ flex: 1 }}>
                 <Text style={s.title}>Admin notifications</Text>
                 <Text style={s.body}>
-                  New guide applications and document resubmissions. Updates automatically every 15 seconds.
+                  Guide reviews, payments, refunds and safety reports. Updates automatically every 8 seconds.
                 </Text>
               </View>
               <Button label="Close" onPress={() => setOpen(false)} />
             </View>
+            {pending ? (
+              <View style={s.attention}>
+                <Text style={s.heading}>Needs attention</Text>
+                <Text style={s.body}>Reading an alert does not complete its pending review or payout.</Text>
+                <View style={s.actions}>
+                  {attention?.guides ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      label={attention.guides + ' guide review(s)'}
+                      onPress={() => {
+                        setOpen(false);
+                        reviewRecord({ entityType: 'GUIDE', entityId: null, targetUserId: null });
+                      }}
+                    />
+                  ) : null}
+                  {attention?.payouts ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      label={attention.payouts + ' payout(s) due'}
+                      onPress={() => {
+                        setOpen(false);
+                        reviewRecord({ entityType: 'PAYMENT', entityId: null, targetUserId: null });
+                      }}
+                    />
+                  ) : null}
+                  {attention?.reports ? (
+                    <Text style={s.body}>{attention.reports} safety report(s) awaiting review</Text>
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
             <View style={s.actions}>
               <Button label="Refresh notifications" onPress={() => void inbox.refetch()} disabled={inbox.isFetching} />
               {rows.some((row) => !row.readAt) ? (
@@ -95,7 +154,10 @@ export function AdminNotifications({
                   onRetry={() => void inbox.refetch()}
                 />
               ) : !rows.length ? (
-                <ScreenEmpty title="No admin notifications yet" message="New guide applications will appear here." />
+                <ScreenEmpty
+                  title="No admin notifications yet"
+                  message="New payment and approval alerts will appear here."
+                />
               ) : (
                 rows.map((row) => (
                   <View key={row.id} style={[s.item, !row.readAt && s.unread]}>
@@ -104,20 +166,44 @@ export function AdminNotifications({
                       {!row.readAt ? <Text style={s.new}>New</Text> : null}
                     </View>
                     <Text style={s.heading}>{row.applicantName}</Text>
+                    {row.context ? <Text style={s.body}>{row.context}</Text> : null}
+                    {row.amount != null ? (
+                      <Text style={s.heading}>
+                        {formatINR(row.amount, { showPaise: true })} /{' '}
+                        {row.paymentMode === 'LIVE'
+                          ? 'Live payment'
+                          : row.paymentMode === 'TEST'
+                            ? 'Test payment'
+                            : 'Wallet payment'}
+                      </Text>
+                    ) : null}
+                    {row.actionRequired ? <Text style={s.pending}>Action still required</Text> : null}
                     <Text style={s.body}>{row.content}</Text>
                     <Text style={s.meta}>
                       {new Date(row.createdAt).toLocaleString('en-IN')} ·{' '}
-                      {row.guideStatus === 'VERIFIED'
-                        ? 'Approved'
-                        : row.guideStatus === 'REJECTED'
-                          ? 'Changes requested'
-                          : 'Awaiting review'}
+                      {row.status ?? row.guideStatus ?? 'Awaiting review'}
                     </Text>
                     <View style={s.actions}>
                       <Button
-                        label="Review guide application"
-                        disabled={markRead.isPending}
-                        onPress={() => void openGuide(row.guideProfileId, row.id, !row.readAt)}
+                        label={
+                          row.entityType === 'PAYMENT'
+                            ? 'View payment and payout'
+                            : row.entityType === 'SAFETY_REPORT'
+                              ? 'Review safety record'
+                              : 'Review guide application'
+                        }
+                        disabled={markRead.isPending || row.available === false}
+                        onPress={() =>
+                          void openRecord(
+                            {
+                              entityType: row.entityType ?? 'GUIDE',
+                              entityId: row.entityId ?? row.guideProfileId,
+                              targetUserId: row.targetUserId ?? null,
+                            },
+                            row.id,
+                            !row.readAt,
+                          )
+                        }
                       />
                       {!row.readAt ? (
                         <Button
@@ -145,6 +231,8 @@ export function AdminNotifications({
   );
 }
 const s = StyleSheet.create({
+  attention: { padding: 12, borderRadius: 10, backgroundColor: '#fffbeb', gap: 8 },
+  pending: { color: '#92400e', fontWeight: '600', fontSize: 12 },
   trigger: {
     flexDirection: 'row',
     gap: 9,

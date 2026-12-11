@@ -292,7 +292,7 @@ export const InAppNotificationBanner: React.FC = () => {
 
   if (!notif) return null;
 
-  const isChatMessage = notif.category === 'CHAT_MESSAGE';
+  const isChatMessage = notif.category === 'CHAT_MESSAGE' || notif.category === 'GUIDE_MESSAGE';
   const isPayment = notif.category === 'PAYMENT_REQUIRED';
   const isEnquiry = notif.category === 'TRIP_ENQUIRY';
 

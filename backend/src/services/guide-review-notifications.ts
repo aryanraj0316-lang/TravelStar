@@ -63,6 +63,8 @@ export async function createGuideAdminNotice(
     update: {},
     create: {
       guideProfileId: guideId,
+      entityType: 'GUIDE',
+      entityId: guideId,
       dedupeKey: `guide-submission:${guideId}:${revision}`,
       kind: replacement ? 'GUIDE_RESUBMISSION' : 'GUIDE_APPLICATION',
       title: replacement ? 'Guide documents resubmitted' : 'New guide application',

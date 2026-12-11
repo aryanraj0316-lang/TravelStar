@@ -2,7 +2,7 @@ import { blockedBetween, assertRoomContact, safetySets } from '../../services/co
 import { acceptedTripGuides } from '../../services/guide-group';
 import { Router } from 'express';
 import { z } from 'zod';
-import { NotificationCategory } from '@prisma/client';
+import { NotificationCategory, type Prisma } from '@prisma/client';
 import prisma from '../../services/db';
 import { logger } from '../../lib/logger';
 import { requireUserId } from '../../lib/auth-context';
@@ -11,6 +11,27 @@ import { audienceForMessage, recordDelivery, statusesForOwnMessages } from '../.
 import { canAccessDemoChatRoom, canAccessDemoComponent, canAccessDemoEntity, emitDemoAwareChatRoomEvent, emitDemoAwareUserEvent, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 
 const router = Router();
+
+function unreadMessages(userId: string): Prisma.MessageWhereInput {
+  return {
+    readBy: { none: { userId } },
+    OR: [
+      { isSystem: false, senderId: { not: userId } },
+      { unreadForSubject: true, subjectUserId: userId },
+    ],
+  };
+}
+
+function visibleMessages(hiddenUsers: string[], hiddenContent: string[], hiddenGuides: string[]): Prisma.MessageWhereInput {
+  return {
+    senderId: { notIn: hiddenUsers },
+    id: { notIn: hiddenContent },
+    AND: [
+      { OR: [{ subjectUserId: null }, { subjectUserId: { notIn: hiddenUsers } }] },
+      { OR: [{ unreadForSubject: false }, { subject: { guideProfile: { isNot: { id: { in: hiddenGuides } } } } }] },
+    ],
+  };
+}
 
 const roomIdParamSchema = z.object({ id: z.string().uuid() });
 const messagesQuerySchema = z.object({
@@ -73,9 +94,11 @@ router.get('/', async (req, res) => {
   const tokenUserId = requireUserId(req);
   const visibility = await safetySets(tokenUserId);
   const admin = isDemoAdministrator(req);
-  const [hiddenTrips, hiddenUsers] = await Promise.all([
+  const [hiddenTrips, hiddenUsers, hiddenGuides] = await Promise.all([
     hiddenDemoEntityIds('TRIP', tokenUserId, admin), hiddenDemoEntityIds('USER', tokenUserId, admin),
+    hiddenDemoEntityIds('GUIDE', tokenUserId, admin),
   ]);
+  const visible = visibleMessages([...new Set([...hiddenUsers, ...visibility.users])], [...visibility.content], hiddenGuides);
 
   try {
     // Ensure all trips where user is creator or confirmed member have a ChatRoom & ChatRoomMember
@@ -117,7 +140,7 @@ router.get('/', async (req, res) => {
               },
             },
             messages: {
-              where: { senderId: { notIn: [...visibility.users] }, id: { notIn: [...visibility.content] } },
+              where: visible,
               orderBy: { createdAt: 'desc' },
               take: 10,
               include: {
@@ -143,9 +166,7 @@ router.get('/', async (req, res) => {
       ? await prisma.message.findMany({
           where: {
             chatRoomId: { in: roomIds },
-            senderId: { not: tokenUserId },
-            isSystem: false,
-            readBy: { none: { userId: tokenUserId } },
+            AND: [unreadMessages(tokenUserId), visible],
           },
           select: { id: true, chatRoomId: true, createdAt: true },
         })
@@ -496,8 +517,14 @@ router.get('/:id/messages', async (req, res) => {
   try {
     if (!(await assertChatRoomMember(res, id, tokenUserId))) return;
 
+    const admin = isDemoAdministrator(req);
+    const [visibility, hiddenUsers, hiddenGuides] = await Promise.all([
+      safetySets(tokenUserId),
+      hiddenDemoEntityIds('USER', tokenUserId, admin),
+      hiddenDemoEntityIds('GUIDE', tokenUserId, admin),
+    ]);
     const dbMessages = await prisma.message.findMany({
-      where: { chatRoomId: id },
+      where: { chatRoomId: id, ...visibleMessages([...new Set([...hiddenUsers, ...visibility.users])], [...visibility.content], hiddenGuides) },
       include: {
         sender: {
           include: { profile: true },
@@ -585,13 +612,7 @@ router.post('/:id/read', async (req, res) => {
     const messagesToRead = await prisma.message.findMany({
       where: {
         chatRoomId: id,
-        senderId: { not: tokenUserId },
-        isSystem: false,
-        readBy: {
-          none: {
-            userId: tokenUserId,
-          },
-        },
+        ...unreadMessages(tokenUserId),
       },
       select: { id: true },
     });
@@ -639,7 +660,8 @@ router.post('/:id/read', async (req, res) => {
         userId: tokenUserId,
         unread: true,
         OR: [
-          { chatRoomId: { in: roomIdsToClear } },
+          { chatRoomId: { in: roomIdsToClear }, sourceMessageId: null },
+          { chatRoomId: id, sourceMessageId: { in: messagesToRead.map(message => message.id) } },
           ...(tripIdsToClear.length > 0
             ? [{
                 tripId: { in: tripIdsToClear },
