@@ -4,6 +4,9 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { eventBus } from '@/services/event-bus';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
+import ShieldCheck from 'lucide-react-native/icons/shield-check';
+import Clock from 'lucide-react-native/icons/clock';
+import ShieldAlert from 'lucide-react-native/icons/shield-alert';
 import { Button, Input, ScreenEmpty, ScreenError, ScreenLoading } from '@/components/ui';
 import { useApp } from '@/store/AppContext';
 import { apiService, ApiError } from '@/services/api';
@@ -15,13 +18,14 @@ import { GuideIdentityForm, emptyGuideIdentity, identitySubmission } from '@/com
 import { useIdentityRevision } from '@/hooks/useIdentityRevision';
 import { errorToastMessage, toast } from '@/lib/feedback';
 import { GuideFormValidationError, guideIdentityIssues, guideProfileIssues } from '@/lib/guide-form-validation';
+import { formatINR } from '@/lib/money';
 
 export default function TravelGuideScreen() {
   const { isLoggedIn, profile } = useApp();
   return <GuideWorkspace key={isLoggedIn ? profile.id : 'guest'} />;
 }
 function GuideWorkspace() {
-  const { isLoggedIn } = useApp();
+  const { isLoggedIn, profile } = useApp();
   const router = useRouter(),
     insets = useSafeAreaInsets(),
     { t } = useTranslation();
@@ -29,7 +33,7 @@ function GuideWorkspace() {
   const [guide, setGuide] = useState<GuideProfile | null>(null);
   const [loading, setLoading] = useState(true),
     [error, setError] = useState('');
-  const [tab, setTab] = useState<'proposals' | 'profile'>('proposals');
+  const [tab, setTab] = useState<'proposals' | 'profile'>('profile');
   const [replacing, setReplacing] = useState(false),
     [saving, setSaving] = useState(false);
   const [identity, setIdentity] = useState(emptyGuideIdentity);
@@ -126,6 +130,16 @@ function GuideWorkspace() {
     !!guide.identitySubmittedAt &&
     (!guide.licenseNumber || guide.licenseReviewStatus === 'APPROVED');
   const identityRequired = !!guide && !guide.identitySubmittedAt;
+  const status = guide?.archivedAt
+    ? { label: 'Archived', color: '#475569', background: '#f1f5f9', border: '#cbd5e1', Icon: ShieldAlert }
+    : ready
+      ? { label: 'Verified', color: '#166534', background: '#f0fdf4', border: '#86efac', Icon: ShieldCheck }
+      : guide?.verifiedStatus === 'REJECTED'
+        ? { label: 'Changes required', color: '#9f1239', background: '#fff1f2', border: '#fda4af', Icon: ShieldAlert }
+        : guide?.identitySubmittedAt
+          ? { label: 'Pending review', color: '#92400e', background: '#fffbeb', border: '#fcd34d', Icon: Clock }
+          : { label: 'Unverified', color: '#475569', background: '#f1f5f9', border: '#cbd5e1', Icon: ShieldAlert };
+  const StatusIcon = status.Icon;
   const submit = async () => {
     const issues = [...guideProfileIssues(fields, !guide), ...(!guide ? guideIdentityIssues(identity) : [])];
     setValidationIssues(issues);
@@ -202,6 +216,8 @@ function GuideWorkspace() {
       onChangeText={(value) => setFields((old) => ({ ...old, [key]: value }))}
       editable={!saving}
       keyboardType={numeric ? 'numeric' : 'default'}
+      labelStyle={s.fieldLabel}
+      containerStyle={s.field}
     />
   );
   return (
@@ -209,23 +225,38 @@ function GuideWorkspace() {
       <ScrollView
         contentContainerStyle={[s.content, { paddingTop: Math.max(insets.top, 20), paddingBottom: insets.bottom + 40 }]}
       >
-        <View style={s.row}>
+        <View style={s.toolbar}>
           <Pressable
             accessibilityRole="button"
             onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+            style={s.back}
           >
             <Text style={s.link}>Back</Text>
           </Pressable>
-          <Button label="Refresh" onPress={() => void load()} disabled={loading || saving} />
+          <Button size="sm" variant="ghost" label="Refresh" onPress={() => void load()} disabled={loading || saving} />
         </View>
-        <Text style={s.title}>My guide profile</Text>
-        <Text style={s.subtitle}>
-          Manage your profile and respond to organizer proposals. You can still book and create trips using this same
-          account.
-        </Text>
-        <View style={s.row}>
-          <Button label="Explore trips" onPress={() => router.push('/')} />
-          <Button label="Create a trip" onPress={() => router.push('/(tabs)/create')} />
+        <View style={s.header}>
+          <View style={s.titleRow}>
+            <Text style={s.title}>My guide profile</Text>
+            {isLoggedIn && !loading && !error ? (
+              <View
+                accessibilityLabel={`Guide verification status: ${status.label}`}
+                accessibilityLiveRegion="polite"
+                style={[s.badge, { backgroundColor: status.background, borderColor: status.border }]}
+              >
+                <StatusIcon size={15} color={status.color} />
+                <Text style={[s.badgeText, { color: status.color }]}>{status.label}</Text>
+              </View>
+            ) : null}
+          </View>
+          <Text style={s.subtitle}>Your guide record, verification and organizer proposals.</Text>
+          <View style={s.toolbar}>
+            <Text style={s.accountName}>{isLoggedIn ? profile.name : 'Guide registration'}</Text>
+            <View style={s.row}>
+              <Button size="sm" variant="ghost" label="Explore trips" onPress={() => router.push('/')} />
+              <Button size="sm" variant="ghost" label="Create a trip" onPress={() => router.push('/(tabs)/create')} />
+            </View>
+          </View>
         </View>
         {!isLoggedIn ? (
           <ScreenEmpty
@@ -240,33 +271,54 @@ function GuideWorkspace() {
         ) : (
           <>
             {guide ? (
-              <View style={s.status}>
-                <Text style={s.heading}>
-                  {guide.archivedAt
-                    ? 'Guide listing archived'
-                    : ready
-                      ? 'Verified guide'
-                      : guide.verifiedStatus === 'REJECTED'
-                        ? 'Application needs changes'
-                        : 'Awaiting admin verification'}
-                </Text>
+              <View style={[s.status, { backgroundColor: status.background, borderLeftColor: status.color }]}>
+                <View style={s.statusTitle}>
+                  <StatusIcon size={17} color={status.color} />
+                  <Text style={[s.heading, { color: status.color }]}>
+                    {guide.archivedAt
+                      ? 'Guide listing archived'
+                      : ready
+                        ? 'Admin verification complete'
+                        : guide.verifiedStatus === 'REJECTED'
+                          ? 'Application needs changes'
+                          : identityRequired
+                            ? 'Identity verification required'
+                            : 'Awaiting admin verification'}
+                  </Text>
+                </View>
                 <Text style={s.body}>
                   {guide.archivedAt
-                    ? 'Contact the admin to restore new guide proposals. Your history is retained.'
+                    ? 'New guide proposals are paused. Contact the admin to restore your listing.'
                     : ready
-                      ? 'Organizers can send you trip proposals. Accept, reject, chat, or propose your own rate.'
+                      ? 'Guide access is active. Review organizer proposals or update your profile and rates below.'
                       : guide.licenseNumber && guide.licenseReviewStatus === 'APPROVED'
-                        ? 'Your professional licence is approved. Your guide application still needs separate identity and guide approval.'
-                        : 'Guide proposals unlock after admin approval. Your normal traveller and organizer options remain available.'}
+                        ? 'Licence approved. Identity and guide approval are still pending.'
+                        : 'Organizer proposals unlock after admin approval. You can still book and create trips.'}
                 </Text>
                 {guide.demoVisibility?.demoMode ? (
-                  <Text style={s.body}>
-                    Demo visibility: only the admin and selected users can discover this guide listing. Approval does
-                    not make it public. Your own guide profile remains accessible here.
+                  <Text style={s.note}>
+                    Demo listing: visible only to the admin and selected users. Approval keeps this restriction.
                   </Text>
-                ) : ready ? (
-                  <Text style={s.body}>Public listing: approved guides can be discovered by eligible organizers.</Text>
                 ) : null}
+              </View>
+            ) : null}
+            {guide && ready ? (
+              <View style={s.rateSummary}>
+                <View style={s.rateCell}>
+                  <Text style={s.fieldLabel}>Hourly rate</Text>
+                  <Text style={s.rateValue}>
+                    {formatINR(guide.hourlyRate)}
+                    <Text style={s.rateUnit}> / hour</Text>
+                  </Text>
+                </View>
+                <View style={[s.rateCell, s.rateDivider]}>
+                  <Text style={s.fieldLabel}>Daily rate</Text>
+                  <Text style={s.rateValue}>
+                    {formatINR(guide.dailyRate)}
+                    <Text style={s.rateUnit}> / day</Text>
+                  </Text>
+                </View>
+                <Button size="sm" variant="ghost" label="Edit rates" onPress={() => setTab('profile')} />
               </View>
             ) : null}
             {guide ? (
@@ -297,30 +349,61 @@ function GuideWorkspace() {
               )
             ) : (
               <View style={s.card}>
-                <Text style={s.heading}>{guide ? 'Your guide details' : 'Create your guide profile'}</Text>
-                <Text style={s.body}>Your public name and profile photo come from your normal user profile.</Text>
+                <View style={s.documentHeader}>
+                  <Text style={s.eyebrow}>GUIDE PROFILE RECORD</Text>
+                  <Text style={s.heading}>{guide ? 'Profile and verification' : 'Create your guide profile'}</Text>
+                  <Text style={s.note}>
+                    Edit the fields below. Your name and public photo come from your account profile.
+                  </Text>
+                </View>
+                <View style={s.section}>
+                  <View style={s.sectionTitle}>
+                    <Text style={s.sectionNumber}>01</Text>
+                    <Text style={s.heading}>Professional details</Text>
+                  </View>
+                  <View style={s.fieldGrid}>
+                    {field('experience', t('travelGuide.profileExperienceLabel', 'Experience (years)'), true)}
+                    {field('languages', t('travelGuide.profileLanguagesLabel', 'Languages spoken'))}
+                  </View>
+                  <Text style={s.note}>Separate multiple languages with commas.</Text>
+                  <GuidePlacesPicker
+                    compact
+                    value={fields.places}
+                    onChange={(places) => setFields((old) => ({ ...old, places }))}
+                  />
+                  {!guide ? (
+                    <>
+                      {field('license', t('travelGuide.applyLicenseNumber'))}
+                      <Text style={s.note}>
+                        Optional. Any supplied professional licence needs a separate admin review.
+                      </Text>
+                    </>
+                  ) : (
+                    <View style={s.recordRow}>
+                      <Text style={s.fieldLabel}>Professional licence</Text>
+                      <Text style={s.recordValue}>{guide.licenseNumber ?? 'Not provided (optional)'}</Text>
+                    </View>
+                  )}
+                </View>
+                <View style={s.section}>
+                  <View style={s.sectionTitle}>
+                    <Text style={s.sectionNumber}>02</Text>
+                    <Text style={s.heading}>Service rates</Text>
+                  </View>
+                  <Text style={s.note}>
+                    {ready
+                      ? 'Your active default rates. Edit and save below.'
+                      : 'Proposed default rates. Guide work becomes available after admin verification.'}
+                  </Text>
+                  <View style={s.fieldGrid}>
+                    {field('hourly', t('travelGuide.applyHourlyRate'), true)}
+                    {field('daily', t('travelGuide.applyDailyRate'), true)}
+                  </View>
+                  <Text style={s.note}>INR. A custom proposal rate applies only to that trip.</Text>
+                </View>
                 {!guide ? (
-                  <>
-                    {field('license', t('travelGuide.applyLicenseNumber'))}
-                    <Text style={s.body}>
-                      Professional guide licence is optional. If supplied, it needs admin review.
-                    </Text>
-                  </>
-                ) : (
-                  <Text style={s.body}>Licence: {guide.licenseNumber ?? 'Not provided (optional)'}</Text>
-                )}
-                {field('experience', t('travelGuide.applyExperienceYears'), true)}
-                <GuidePlacesPicker
-                  value={fields.places}
-                  onChange={(places) => setFields((old) => ({ ...old, places }))}
-                />
-                {field('languages', t('travelGuide.applyLanguagesSpoken'))}
-                {field('hourly', t('travelGuide.applyHourlyRate'), true)}
-                {field('daily', t('travelGuide.applyDailyRate'), true)}
-                <Text style={s.body}>
-                  Profile rates are your default rates. A custom proposal rate applies only to that trip.
-                </Text>
-                {!guide ? <GuideIdentityForm value={identity} onChange={setIdentity} disabled={saving} /> : null}
+                  <GuideIdentityForm compact value={identity} onChange={setIdentity} disabled={saving} />
+                ) : null}
                 {validationIssues.length ? (
                   <View accessibilityRole="alert" style={s.validation}>
                     <Text style={s.heading}>Please complete the following</Text>
@@ -332,45 +415,62 @@ function GuideWorkspace() {
                   </View>
                 ) : null}
                 <Button
+                  size="sm"
+                  style={s.saveButton}
                   label={guide ? 'Save guide profile' : 'Submit for admin verification'}
                   loading={saving}
                   onPress={() => void submit()}
                 />
                 {guide ? (
                   <>
-                    <Text style={s.heading}>Identity verification</Text>
-                    <Text style={s.body}>
-                      Replacing identity documents starts a new admin review and pauses new guide work.
-                    </Text>
-                    {identityRequired || replacing ? (
-                      <>
-                        <GuideIdentityForm value={identity} onChange={setIdentity} disabled={saving} />
-                        <Button
-                          label="Submit identity documents"
-                          loading={saving}
-                          onPress={() => void replaceIdentity()}
-                        />
-                        {replacing ? (
+                    <View style={s.section}>
+                      <View style={s.sectionTitle}>
+                        <Text style={s.sectionNumber}>03</Text>
+                        <Text style={s.heading}>Identity verification</Text>
+                      </View>
+                      <View style={s.recordRow}>
+                        <Text style={s.fieldLabel}>Review status</Text>
+                        <Text style={[s.recordValue, { color: status.color }]}>{status.label}</Text>
+                      </View>
+                      <Text style={s.body}>
+                        Replacing identity documents starts a new admin review and pauses new guide work.
+                      </Text>
+                      {identityRequired || replacing ? (
+                        <>
+                          <GuideIdentityForm compact value={identity} onChange={setIdentity} disabled={saving} />
                           <Button
-                            label="Cancel replacement"
-                            onPress={() => {
-                              setReplacing(false);
-                              setIdentity(emptyGuideIdentity());
-                            }}
-                            disabled={saving}
+                            size="sm"
+                            label="Submit identity documents"
+                            loading={saving}
+                            onPress={() => void replaceIdentity()}
                           />
-                        ) : null}
-                      </>
-                    ) : (
-                      <Button
-                        label={
-                          guide.verifiedStatus === 'REJECTED'
-                            ? 'Submit replacement documents'
-                            : 'Replace identity documents'
-                        }
-                        onPress={() => setReplacing(true)}
-                      />
-                    )}
+                          {replacing ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              label="Cancel replacement"
+                              onPress={() => {
+                                setReplacing(false);
+                                setIdentity(emptyGuideIdentity());
+                              }}
+                              disabled={saving}
+                            />
+                          ) : null}
+                        </>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          style={s.saveButton}
+                          label={
+                            guide.verifiedStatus === 'REJECTED'
+                              ? 'Submit replacement documents'
+                              : 'Replace identity documents'
+                          }
+                          onPress={() => setReplacing(true)}
+                        />
+                      )}
+                    </View>
                   </>
                 ) : null}
               </View>
@@ -383,23 +483,82 @@ function GuideWorkspace() {
 }
 const s = StyleSheet.create({
   page: { flex: 1, backgroundColor: '#f4f6fa' },
-  content: { padding: 24, gap: 20, width: '100%', maxWidth: 1040, alignSelf: 'center' },
-  title: { fontSize: 30, fontWeight: '800', color: '#0f172a' },
-  subtitle: { fontSize: 15, color: '#64748b', lineHeight: 23 },
-  row: { flexDirection: 'row', gap: 12, alignItems: 'center', flexWrap: 'wrap' },
-  tabs: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
-  validation: { padding: 14, gap: 8, borderRadius: 10, backgroundColor: '#fff1f2' },
-  validationText: { color: '#9f1239', lineHeight: 21 },
-  link: { fontSize: 15, color: '#2563eb', padding: 10 },
-  status: { padding: 20, gap: 8, backgroundColor: '#eaf0f8', borderRadius: 14 },
-  heading: { fontSize: 16, fontWeight: '700', color: '#172554' },
-  body: { color: '#475569', lineHeight: 22 },
-  card: { backgroundColor: '#fff', padding: 22, gap: 16, borderRadius: 16, borderWidth: 1, borderColor: '#e2e8f0' },
+  content: { padding: 16, gap: 12, width: '100%', maxWidth: 920, alignSelf: 'center' },
+  toolbar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 4 },
+  back: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 },
+  header: { gap: 6 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+  title: { fontSize: 22, fontWeight: '800', color: '#0f172a' },
+  subtitle: { fontSize: 13, color: '#64748b', lineHeight: 19 },
+  accountName: { fontSize: 14, fontWeight: '600', color: '#334155', flexShrink: 1 },
+  badge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  badgeText: { fontSize: 12, fontWeight: '700' },
+  row: { flexDirection: 'row', gap: 4, alignItems: 'center', flexWrap: 'wrap' },
+  tabs: { flexDirection: 'row', gap: 6, alignItems: 'stretch' },
+  validation: { padding: 12, gap: 6, borderRadius: 8, backgroundColor: '#fff1f2' },
+  validationText: { color: '#9f1239', fontSize: 13, lineHeight: 19 },
+  link: { fontSize: 13, color: '#2563eb' },
+  status: { padding: 12, gap: 5, borderLeftWidth: 3, borderRadius: 8 },
+  statusTitle: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  heading: { fontSize: 14, fontWeight: '700', color: '#172554', flexShrink: 1 },
+  body: { fontSize: 13, color: '#475569', lineHeight: 19 },
+  note: { fontSize: 12, color: '#64748b', lineHeight: 18 },
+  card: {
+    backgroundColor: '#fff',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#dbe2ec',
+    overflow: 'hidden',
+    gap: 12,
+    paddingBottom: 16,
+  },
+  documentHeader: {
+    padding: 16,
+    gap: 5,
+    backgroundColor: '#f8fafc',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e2e8f0',
+  },
+  eyebrow: { fontSize: 12, letterSpacing: 1, fontWeight: '600', color: '#64748b' },
+  section: { paddingHorizontal: 16, paddingVertical: 10, gap: 10, borderBottomWidth: 1, borderBottomColor: '#eef2f6' },
+  sectionTitle: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sectionNumber: { fontSize: 12, fontWeight: '700', color: '#64748b', minWidth: 22 },
+  fieldGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  field: { flexGrow: 1, flexBasis: 140, minWidth: 0 },
+  fieldLabel: { fontSize: 12, color: '#64748b', fontWeight: '600' },
+  recordRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, paddingVertical: 5 },
+  recordValue: { fontSize: 13, color: '#334155', fontWeight: '600', flexShrink: 1 },
+  saveButton: { alignSelf: 'flex-start', marginHorizontal: 16 },
+  rateSummary: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#dbe2ec',
+    borderRadius: 8,
+    padding: 12,
+    gap: 10,
+  },
+  rateCell: { flex: 1, minWidth: 100, gap: 4 },
+  rateDivider: { borderLeftWidth: 1, borderLeftColor: '#e2e8f0', paddingLeft: 12 },
+  rateValue: { fontSize: 17, fontWeight: '700', color: '#172554' },
+  rateUnit: { fontSize: 12, fontWeight: '400', color: '#64748b' },
   tab: {
     flex: 1,
     minWidth: 0,
-    padding: 12,
-    borderRadius: 10,
+    minHeight: 44,
+    justifyContent: 'center',
+    padding: 10,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: '#dbe2ec',
     backgroundColor: '#fff',

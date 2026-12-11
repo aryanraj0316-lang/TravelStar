@@ -2,7 +2,15 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { apiService } from '@/services/api';
 import { errorToastMessage, toast } from '@/lib/feedback';
-export function GuidePlacesPicker({ value, onChange }: { value: string; onChange: (text: string) => void }) {
+export function GuidePlacesPicker({
+  value,
+  onChange,
+  compact = false,
+}: {
+  value: string;
+  onChange: (text: string) => void;
+  compact?: boolean;
+}) {
   const [catalog, setCatalog] = useState<{ id: string; name: string; state: string }[]>([]);
   useEffect(() => {
     let active = true;
@@ -20,17 +28,21 @@ export function GuidePlacesPicker({ value, onChange }: { value: string; onChange
   const query = parts[parts.length - 1]?.trim() ?? '';
   return (
     <View style={s.box}>
-      <Text style={s.label}>Places you guide</Text>
+      <Text style={[s.label, compact && s.compactLabel]}>Places you guide</Text>
       <TextInput
         accessibilityLabel="Guide places"
-        style={s.input}
+        style={[s.input, compact && s.compactInput]}
         value={value}
         onChangeText={onChange}
         placeholder="Search or type places, separated by commas"
       />
       {query.trim()
         ? catalog
-            .filter((p) => `${p.name} ${p.state}`.toLowerCase().includes(query.trim().toLowerCase()))
+            .filter(
+              (p) =>
+                p.name.toLowerCase() !== query.trim().toLowerCase() &&
+                `${p.name} ${p.state}`.toLowerCase().includes(query.trim().toLowerCase()),
+            )
             .slice(0, 8)
             .map((p) => (
               <Pressable
@@ -92,6 +104,8 @@ const s = StyleSheet.create({
   box: { gap: 8 },
   label: { color: '#0f172a', fontWeight: '700' },
   input: { padding: 12, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 9, color: '#0f172a' },
+  compactLabel: { fontSize: 12, color: '#64748b', fontWeight: '600' },
+  compactInput: { minHeight: 44, padding: 10, fontSize: 15, borderRadius: 8 },
   help: { color: '#64748b', fontSize: 12, lineHeight: 18 },
   option: { padding: 10, borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 8 },
   button: { padding: 12, borderRadius: 8, backgroundColor: '#2563eb', alignSelf: 'flex-start' },
