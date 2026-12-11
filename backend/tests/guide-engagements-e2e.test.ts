@@ -2,6 +2,7 @@ import request from 'supertest';
 import { createServer } from 'node:http';
 import { io as connect, type Socket } from 'socket.io-client';
 import { createSocketServer } from '../src/socket-server';
+import { env } from '../src/config/env';
 import { randomUUID } from 'crypto';
 import app from '../src/app';
 import prisma from '../src/services/db';
@@ -565,7 +566,17 @@ test('guide proposal messages are unread for the separate organizer account, not
   expect(opened.status).toBe(200);
   const roomId = opened.body.data.chatRoomId;
   const http = createServer(app);
-  const io = createSocketServer(http);
+  // Exercise actual WebSocket delivery with a single server. No Redis
+  // adapter is needed, so test shutdown cannot race its subscriptions.
+  const redisUrl = env.REDIS_URL;
+  const io = (() => {
+    try {
+      env.REDIS_URL = undefined;
+      return createSocketServer(http);
+    } finally {
+      env.REDIS_URL = redisUrl;
+    }
+  })();
   const clients: Socket[] = [];
   try {
     await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));

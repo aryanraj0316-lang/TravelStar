@@ -420,8 +420,8 @@ describe('manual UPI payouts', () => {
     expect(adminOrder.passengers[0]).not.toHaveProperty('idNumber');
     const inboxPath = '/admin/notifications';
     expect((await ledger(organizer.token, inboxPath)).status).toBe(403);
-    const inbox = await ledger(ownerSession.body.data.token, inboxPath);
-    expect(inbox.body.data.items).toEqual(expect.arrayContaining([expect.objectContaining({
+    const adminInbox = await ledger(ownerSession.body.data.token, inboxPath);
+    expect(adminInbox.body.data.items).toEqual(expect.arrayContaining([expect.objectContaining({
       entityType: 'PAYMENT', entityId: payoutId, kind: 'PAYMENT_CAPTURED', amount: '2000', paymentMode: 'TEST', readAt: null,
     })]));
     const unreadPath = '/admin/unread-payments';
