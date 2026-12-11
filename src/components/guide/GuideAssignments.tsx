@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View, type TextInput } from 'react-native';
 import { apiService } from '@/services/api';
 import type { GuideAssignment } from '@/types/api';
 import { errorToastMessage, toast, useConfirm } from '@/lib/feedback';
@@ -8,7 +8,9 @@ import { useRouter } from 'expo-router';
 import { Button, Input } from '@/components/ui';
 const dates = (row: GuideAssignment) =>
   `${new Date(row.trip.startDate).toLocaleDateString('en-IN')} – ${new Date(row.trip.endDate).toLocaleDateString('en-IN')}`;
-export function GuideAssignments() {
+export function GuideAssignments({
+  inputProps,
+}: { inputProps?: { ref: (input: TextInput | null) => void; onFocus: () => void } } = {}) {
   const [rows, setRows] = useState<GuideAssignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -223,6 +225,7 @@ export function GuideAssignments() {
             {row.status === 'PENDING' && editingRate === row.id ? (
               <View style={s.rateEditor}>
                 <Input
+                  {...inputProps}
                   label="Total fee for this proposal (INR)"
                   labelStyle={s.label}
                   keyboardType="decimal-pad"

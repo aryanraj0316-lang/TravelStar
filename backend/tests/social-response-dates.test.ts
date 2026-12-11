@@ -4,6 +4,7 @@ import prisma from '../src/services/db';
 import { contentSafety } from '../src/middleware/content-safety';
 import { filterSocial } from '../src/services/content-safety';
 import feedRouter from '../src/api/routes/feed';
+import { Prisma } from '@prisma/client';
 
 jest.mock('../src/services/db', () => ({ __esModule: true, default: {
   demoEntity: { findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null) },
@@ -16,6 +17,23 @@ jest.mock('../src/services/db', () => ({ __esModule: true, default: {
   trip: { findMany: jest.fn().mockResolvedValue([]) },
   guideProfile: { findMany: jest.fn().mockResolvedValue([]) },
 } }));
+
+test('rates stay decimal strings through the safety response filter without bypassing hidden records', async () => {
+  const app = express();
+  app.use(contentSafety);
+  app.get('/guides/profile', (_req, res) => res.json({ ok: true, data: {
+    hourlyRate: new Prisma.Decimal('150.50'), dailyRate: new Prisma.Decimal('0'),
+    packages: [{ price: new Prisma.Decimal('1234.75') }],
+  } }));
+  const response = await request(app).get('/guides/profile');
+  expect(response.body.data).toEqual({ hourlyRate: '150.5', dailyRate: '0', packages: [{ price: '1234.75' }] });
+  const hidden = filterSocial({ items: [
+    { id: 'hidden', hourlyRate: new Prisma.Decimal('10') },
+    { id: 'visible', hourlyRate: new Prisma.Decimal('150.5') },
+    { id: 'spoof', toStringTag: '[object Decimal]', userId: 'blocked' },
+  ] }, { users: new Set(['blocked']), content: new Set(['hidden']) });
+  expect(hidden).toEqual({ items: [{ id: 'visible', hourlyRate: '150.5' }] });
+});
 
 test('another phone receives a fresh story with a usable expiry timestamp through safety middleware', async () => {
   const createdAt = new Date();
