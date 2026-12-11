@@ -992,8 +992,12 @@ export const apiService = {
     return request<OrganizerAgreementView>(`/trips/${tripId}/organizer-agreement`);
   },
 
-  async getTripMembers(tripId: string, includeGuides = false): Promise<TripMemberRow[] | null> {
-    return request<TripMemberRow[]>(`/trips/${tripId}/members${includeGuides ? "?includeGuides=true" : ""}`);
+  async getTripMembers(tripId: string, includeGuides = false, chatMembers = false): Promise<TripMemberRow[] | null> {
+    const query = new URLSearchParams();
+    if (includeGuides) query.set('includeGuides', 'true');
+    if (chatMembers) query.set('chatMembers', 'true');
+    const suffix = query.toString();
+    return request<TripMemberRow[]>(`/trips/${tripId}/members${suffix ? `?${suffix}` : ''}`);
   },
 
   // docs/REMEDIATION.md §8.6 — organizer roster tools (check-in, room/seat

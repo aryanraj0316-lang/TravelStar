@@ -7,7 +7,8 @@ import { formatTravellerDetails, parseStoredTravellerDetails } from '../lib/trav
 import { env } from '../config/env';
 import { portalAdminConfigured } from './admin-portal-session';
 import { logger } from '../lib/logger';
-import { canAccessDemoChatRoom, emitDemoAwareChatRoomEvent, emitDemoAwareNotification } from './demo-visibility';
+import { blockedBetween } from './content-safety';
+import { canAccessDemoChatRoom, canReceiveDemoEvent, emitDemoAwareChatRoomEvent, emitDemoAwareNotification } from './demo-visibility';
 import { holdSeatsForRequest } from './trip-membership';
 import { NO_REVERSAL, restorePayoutAfterFailedRefund, reverseForRefund, type Reversal } from './organizer-payouts';
 import { sendPushToUsers } from '../lib/push';
@@ -303,9 +304,29 @@ async function completePayment(
               create: { tripId: trip.id, name: trip.name, isGroup: true },
             });
             await tx.chatRoomMember.createMany({
-              data: [trip.creatorId, order.userId].map((userId) => ({ chatRoomId: room.id, userId })),
+              data: [{ chatRoomId: room.id, userId: trip.creatorId }],
               skipDuplicates: true,
             });
+            const added = await tx.chatRoomMember.createMany({
+              data: [{ chatRoomId: room.id, userId: order.userId }],
+              skipDuplicates: true,
+            });
+            await tx.chatRoomMember.updateMany({
+              where: { chatRoomId: room.id, userId: order.userId, guideOnly: true },
+              data: { guideOnly: false },
+            });
+            if (added.count) {
+              const member = await tx.user.findUnique({ where: { id: order.userId }, include: { profile: true } });
+              await tx.message.upsert({
+                where: { paidJoinRequestId: joinRequestId },
+                update: {},
+                create: {
+                  paidJoinRequestId: joinRequestId, chatRoomId: room.id, senderId: trip.creatorId,
+                  subjectUserId: order.userId, content: `${displayName(member)} joined the group.`,
+                  isSystem: true, mediaType: 'NONE',
+                },
+              });
+            }
             if (order.payoutUpiId) {
               await tx.notification.create({
                 data: {
@@ -835,6 +856,26 @@ async function dispatchPaymentCompletedNotifications(orderId: string, io?: Socke
     });
     if (!order || !order.verificationToken) return;
     const trip = order.joinRequest.trip;
+    if (io && trip.chatRoom) {
+      try {
+        const announcement = await prisma.message.findUnique({ where: { paidJoinRequestId: order.joinRequestId } });
+        if (announcement) {
+          const roomId = announcement.chatRoomId;
+          const members = await prisma.chatRoomMember.findMany({ where: { chatRoomId: roomId }, select: { userId: true } });
+          await Promise.all(members.map(async ({ userId }) => {
+            if (userId !== order.userId && await blockedBetween(userId, order.userId)) return;
+            if (!(await canReceiveDemoEvent(userId, { chatRoomId: roomId, joinRequestId: order.joinRequestId }))) return;
+            const timestamp = announcement.createdAt.toISOString();
+            io.to(userId).emit('messageReceived', { roomId, tripId: trip.id, message: {
+              id: announcement.id, senderId: announcement.senderId, senderName: 'System', senderRole: 'SYSTEM',
+              content: announcement.content, timestamp, createdAt: timestamp, mediaType: 'NONE', isSystem: true,
+            } });
+          }));
+        }
+      } catch (error) {
+        logger.warn('[TripPayments] Live join announcement failed; chat history contains the message.', error);
+      }
+    }
     const amountLabel = `₹${Number(order.amount).toFixed(2)}`;
     const seats = order.joinRequest.partySize;
     const seatLabel = seats > 1 ? `${seats} seats` : '1 seat';

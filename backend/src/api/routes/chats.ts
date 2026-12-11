@@ -22,12 +22,13 @@ function unreadMessages(userId: string): Prisma.MessageWhereInput {
   };
 }
 
-function visibleMessages(hiddenUsers: string[], hiddenContent: string[], hiddenGuides: string[]): Prisma.MessageWhereInput {
+function visibleMessages(hiddenUsers: string[], hiddenContent: string[], hiddenGuides: string[], hiddenBookings: string[]): Prisma.MessageWhereInput {
   return {
     senderId: { notIn: hiddenUsers },
     id: { notIn: hiddenContent },
     AND: [
       { OR: [{ subjectUserId: null }, { subjectUserId: { notIn: hiddenUsers } }] },
+      { OR: [{ paidJoinRequestId: null }, { paidJoinRequestId: { notIn: hiddenBookings } }] },
       { OR: [{ unreadForSubject: false }, { subject: { guideProfile: { isNot: { id: { in: hiddenGuides } } } } }] },
     ],
   };
@@ -94,11 +95,12 @@ router.get('/', async (req, res) => {
   const tokenUserId = requireUserId(req);
   const visibility = await safetySets(tokenUserId);
   const admin = isDemoAdministrator(req);
-  const [hiddenTrips, hiddenUsers, hiddenGuides] = await Promise.all([
+  const [hiddenTrips, hiddenUsers, hiddenGuides, hiddenBookings] = await Promise.all([
     hiddenDemoEntityIds('TRIP', tokenUserId, admin), hiddenDemoEntityIds('USER', tokenUserId, admin),
     hiddenDemoEntityIds('GUIDE', tokenUserId, admin),
+    hiddenDemoEntityIds('TRIP_BOOKING', tokenUserId, admin),
   ]);
-  const visible = visibleMessages([...new Set([...hiddenUsers, ...visibility.users])], [...visibility.content], hiddenGuides);
+  const visible = visibleMessages([...new Set([...hiddenUsers, ...visibility.users])], [...visibility.content], hiddenGuides, hiddenBookings);
 
   try {
     // Ensure all trips where user is creator or confirmed member have a ChatRoom & ChatRoomMember
@@ -518,13 +520,14 @@ router.get('/:id/messages', async (req, res) => {
     if (!(await assertChatRoomMember(res, id, tokenUserId))) return;
 
     const admin = isDemoAdministrator(req);
-    const [visibility, hiddenUsers, hiddenGuides] = await Promise.all([
+    const [visibility, hiddenUsers, hiddenGuides, hiddenBookings] = await Promise.all([
       safetySets(tokenUserId),
       hiddenDemoEntityIds('USER', tokenUserId, admin),
       hiddenDemoEntityIds('GUIDE', tokenUserId, admin),
+      hiddenDemoEntityIds('TRIP_BOOKING', tokenUserId, admin),
     ]);
     const dbMessages = await prisma.message.findMany({
-      where: { chatRoomId: id, ...visibleMessages([...new Set([...hiddenUsers, ...visibility.users])], [...visibility.content], hiddenGuides) },
+      where: { chatRoomId: id, ...visibleMessages([...new Set([...hiddenUsers, ...visibility.users])], [...visibility.content], hiddenGuides, hiddenBookings) },
       include: {
         sender: {
           include: { profile: true },
