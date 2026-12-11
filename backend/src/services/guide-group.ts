@@ -1,7 +1,8 @@
 import type { Message, Prisma } from '@prisma/client';
 import type { Server } from 'socket.io';
 import prisma from './db';
-import { emitDemoAwareChatRoomEvent, emitDemoAwareUserEvent } from './demo-visibility';
+import { canReceiveDemoEvent, emitDemoAwareUserEvent } from './demo-visibility';
+import { blockedBetween } from './content-safety';
 import { logger } from '../lib/logger';
 import { guideContextHash } from './guide-assignment-context';
 import { guideCoversStop } from './guide-route-matching';
@@ -66,12 +67,25 @@ export async function deliverGuideGroupJoin(io: Server | undefined, join: Awaite
   if (!join?.message || !io) return;
   const { message, chatRoomId, tripId, tripName, userId } = join;
   const timestamp = message.createdAt.toISOString();
+  const broadcast = async () => {
+    const [guide, members] = await Promise.all([
+      prisma.guideProfile.findUnique({ where: { userId }, select: { id: true } }),
+      prisma.chatRoomMember.findMany({ where: { chatRoomId }, select: { userId: true } }),
+    ]);
+    if (!guide) return;
+    const context = { chatRoomId, guideProfileId: guide.id, subjectUserId: userId };
+    await Promise.all(members.map(async member => {
+      if (!(await canReceiveDemoEvent(member.userId, context))) return;
+      if (member.userId !== userId && await blockedBetween(member.userId, userId)) return;
+      io.to(member.userId).emit('messageReceived', { roomId: chatRoomId, message: {
+        id: message.id, senderId: message.senderId, senderName: 'System', senderRole: 'SYSTEM',
+        content: message.content, timestamp, createdAt: timestamp, mediaType: 'NONE', isSystem: true,
+      } });
+    }));
+  };
   const results = await Promise.allSettled([
     emitDemoAwareUserEvent(io, [userId], 'addedToChat', { chatRoomId, tripId, tripName }, { chatRoomId, subjectUserId: userId }),
-    emitDemoAwareChatRoomEvent(io, chatRoomId, 'messageReceived', { roomId: chatRoomId, message: {
-      id: message.id, senderId: message.senderId, senderName: 'System', senderRole: 'SYSTEM',
-      content: message.content, timestamp, createdAt: timestamp, mediaType: 'NONE', isSystem: true,
-    } }, userId),
+    broadcast(),
   ]);
   if (results.some(result => result.status === 'rejected'))
     logger.warn({ chatRoomId }, '[Guides] Saved group join could not be delivered live.');
