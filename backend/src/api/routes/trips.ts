@@ -15,7 +15,7 @@ import { computeBalances, paiseToRupeeString, rupeesToPaise, settle } from '../.
 import { env } from '../../config/env';
 import { createTripCoverUploadUrl, ObjectStorageNotConfiguredError } from '../../lib/object-storage';
 import { sendPushToUsers } from '../../lib/push';
-import { canAccessDemoChatRoom, canAccessDemoComponent, canAccessDemoEntity, demoReviewVisibilityWhere, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
+import { canAccessDemoChatRoom, canAccessDemoComponent, canAccessDemoEntity, canReceiveDemoEvent, demoReviewVisibilityWhere, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 import { requireApprovedGuide } from '../../services/guide-identity';
 import { acceptedTripGuides, removeUnusedGuideGroup } from '../../services/guide-group';
 import { ApiError } from '../../lib/http';
@@ -1825,20 +1825,22 @@ router.post('/:tripId/quotes/:quoteId/status', async (req, res) => {
       });
     }
 
-    const updated = await prisma.$transaction(async tx => {
-      if (parsed.data.status === 'ACCEPTED') await requireApprovedGuide(tx, quote.guideProfileId);
-      return tx.guideQuote.update({ where: { id: quoteId }, data: { status: parsed.data.status } });
-    });
-
     const accepted = parsed.data.status === 'ACCEPTED';
     const title = accepted ? 'Your quote was accepted' : 'Your quote was declined';
     const content = accepted
       ? `The organizer accepted your quote for ${trip.name}.`
       : `The organizer declined your quote for ${trip.name}.`;
-    await prisma.notification.create({
-      data: { userId: quote.guide.userId, type: 'TRIP', title, content, time: 'Just now', tripId },
+    const { updated, notice } = await prisma.$transaction(async tx => {
+      if (accepted) await requireApprovedGuide(tx, quote.guideProfileId);
+      else await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${quote.guideProfileId} FOR UPDATE`;
+      const changed = await tx.guideQuote.updateMany({ where: { id: quoteId, status: 'PENDING' }, data: { status: parsed.data.status } });
+      if (!changed.count) throw new ApiError(409, 'CONFLICT', 'That quote has changed or been removed.');
+      const notice = await tx.notification.create({ data: {
+        userId: quote.guide.userId, guideProfileId: quote.guideProfileId, type: 'TRIP', title, content, time: 'Just now', tripId,
+      } });
+      return { updated: { id: quoteId, status: parsed.data.status }, notice };
     });
-    await sendPushToUsers([quote.guide.userId], 'TRIP', {
+    if (await canReceiveDemoEvent(quote.guide.userId, notice)) await sendPushToUsers([quote.guide.userId], 'TRIP', {
       title,
       body: content,
       data: { screen: 'trip', tripId },

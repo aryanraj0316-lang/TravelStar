@@ -16,7 +16,7 @@ import {
   listEligibleEngagements,
   recomputeGuideRating,
 } from '../../services/guide-reviews';
-import { canAccessDemoComponent, canAccessDemoEntity, demoReviewVisibilityWhere, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
+import { canAccessDemoComponent, canAccessDemoEntity, canReceiveDemoEvent, demoReviewVisibilityWhere, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 import { decryptGuideIdentity, encryptGuideIdentity, guideIdentitySchema, identityRecord } from '../../services/guide-identity';
 import { requireApprovedGuide } from '../../services/guide-identity';
 import { canonicalGuidePlaces, guidePlaces } from '../../services/guide-places';
@@ -128,9 +128,11 @@ router.get('/assignments', async (req, res) => {
     if (!(await canAccessDemoEntity('TRIP', row.tripTimelineStop.tripId, userId, isDemoAdministrator(req))) ||
         !(await canAccessDemoEntity('GUIDE', guide.id, userId, isDemoAdministrator(req))) ||
         !(await canAccessDemoEntity('USER', row.tripTimelineStop.trip.creatorId, userId, isDemoAdministrator(req)))) continue;
-    let chatRoomId: string | null = null;
-    if (row.status === 'ACCEPTED' && (await acceptedTripGuides(prisma, row.tripTimelineStop.tripId)).some(r => r.id === row.id))
-      chatRoomId = (await ensureGuideGroup(prisma, row.tripTimelineStop.tripId, userId)).chatRoomId;
+    const chatRoomId = row.status === 'ACCEPTED' ? await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "GuideProfile" WHERE "id" = ${guide.id} FOR UPDATE`;
+      if (!(await acceptedTripGuides(tx, row.tripTimelineStop.tripId)).some(r => r.id === row.id)) return null;
+      return (await ensureGuideGroup(tx, row.tripTimelineStop.tripId, userId)).chatRoomId;
+    }) : null;
     visible.push({ id: row.id, revision: row.revision, status: row.status, amount: row.offeredAmount.toFixed(2),
       customAmount: row.customAmount?.toFixed(2) ?? null, chatRoomId,
       note: row.note, city: row.tripTimelineStop.city, trip: row.tripTimelineStop.trip });
@@ -1283,13 +1285,13 @@ router.post('/:id/live-status', async (req, res) => {
 router.post('/:id/live-status/start', async (req, res) => {
   if (!await assertOwnsGuideProfile(req, res, req.params.id!)) return;
   const guide = await prisma.guideProfile.findUniqueOrThrow({ where: { id: req.params.id! } });
-  const active = await setGuideBroadcast(guide.userId, true);
+  const active = await setGuideBroadcast(guide.userId, guide.id, true);
   return res.status(active ? 200 : 403).json(active ? { ok: true, data: { active } } : { ok: false, error: { code: 'LOCATION_SHARING_DISABLED', message: 'Enable location sharing in Privacy Settings first.' } });
 });
 router.delete('/:id/live-status', async (req, res) => {
   if (!await assertOwnsGuideProfile(req, res, req.params.id!)) return;
   const guide = await prisma.guideProfile.findUniqueOrThrow({ where: { id: req.params.id! } });
-  await setGuideBroadcast(guide.userId, false);
+  await setGuideBroadcast(guide.userId, guide.id, false);
   return res.json({ ok: true, data: { active: false } });
 });
 
@@ -1418,23 +1420,27 @@ router.post('/:id/quotes', async (req, res) => {
 
     // Re-quoting replaces the guide's standing offer and puts it back to
     // PENDING, rather than stacking rows in the organiser's inbox.
-    const quote = await prisma.guideQuote.upsert({
-      where: { guideProfileId_tripId: { guideProfileId: id!, tripId } },
-      create: { guideProfileId: id!, tripId, amount, message: message ?? null, status: 'PENDING' },
-      update: { amount, message: message ?? null, status: 'PENDING' },
-    });
-
     const guideName = guide.user?.profile?.firstName
       ? `${guide.user.profile.firstName} ${guide.user.profile.lastName || ''}`.trim()
       : 'A guide';
     const title = 'New guide quote';
-    const content = `${guideName} quoted ₹${quote.amount.toFixed(2)} to guide ${trip.name}.`;
-    await prisma.notification.create({
-      data: { userId: trip.creatorId, type: 'TRIP', title, content, time: 'Just now', tripId },
+    const { quote, notice } = await prisma.$transaction(async tx => {
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "GuideProfile" WHERE "id" = ${guide.id} FOR UPDATE`;
+      if (!locked.length) throw new ApiError(404, 'NOT_FOUND', 'Guide profile not found.');
+      const quote = await tx.guideQuote.upsert({
+        where: { guideProfileId_tripId: { guideProfileId: guide.id, tripId } },
+        create: { guideProfileId: guide.id, tripId, amount, message: message ?? null, status: 'PENDING' },
+        update: { amount, message: message ?? null, status: 'PENDING' },
+      });
+      const notice = await tx.notification.create({ data: {
+        userId: trip.creatorId, guideProfileId: guide.id, subjectUserId: guide.userId, type: 'TRIP', title,
+        content: `${guideName} quoted ₹${quote.amount.toFixed(2)} to guide ${trip.name}.`, time: 'Just now', tripId,
+      } });
+      return { quote, notice };
     });
-    await sendPushToUsers([trip.creatorId], 'TRIP', {
+    if (await canReceiveDemoEvent(trip.creatorId, notice)) await sendPushToUsers([trip.creatorId], 'TRIP', {
       title,
-      body: content,
+      body: notice.content,
       data: { screen: 'trip', tripId },
     });
 
@@ -1449,6 +1455,7 @@ router.post('/:id/quotes', async (req, res) => {
       },
     });
   } catch (err) {
+    if (err instanceof ApiError) throw err;
     logger.error('[Guides] Create quote error:', err);
     return res.status(500).json({ ok: false, error: { code: 'INTERNAL', message: 'Could not send your quote.' } });
   }

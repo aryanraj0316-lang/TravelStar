@@ -14,10 +14,13 @@ import {
   type DeletionType,
 } from '../src/services/admin-deletion';
 import { uniqueTestPhone } from './test-phone';
+import { canReadMedia, issueMediaTicket } from '../src/services/media-access';
 
 const password = 'Synthetic-Admin-Delete-123!';
 const oldUsername = env.ADMIN_PORTAL_USERNAME;
 const oldHash = env.ADMIN_PORTAL_PASSWORD_HASH;
+const oldMediaBase = env.OBJECT_STORAGE_PUBLIC_URL_BASE;
+const mediaSources: string[] = [];
 const ids: string[] = [];
 let token: string;
 let normal: string;
@@ -60,11 +63,142 @@ beforeAll(async () => {
   normal = registered.body.data.token;
 });
 afterAll(async () => {
+  await prisma.deletedGuideMedia.deleteMany({ where: { source: { in: mediaSources } } });
+  await prisma.deletedGuideBookingLedger.deleteMany({ where: { customerId: { in: ids } } });
+  await prisma.booking.deleteMany({ where: { OR: [{ userId: { in: ids } }, { guide: { userId: { in: ids } } }] } });
+  await prisma.chatRoom.deleteMany({ where: { trip: { creatorId: { in: ids } } } });
   await prisma.trip.deleteMany({ where: { creatorId: { in: ids } } });
   await prisma.user.deleteMany({ where: { id: { in: ids } } });
   env.ADMIN_PORTAL_USERNAME = oldUsername;
   env.ADMIN_PORTAL_PASSWORD_HASH = oldHash;
+  env.OBJECT_STORAGE_PUBLIC_URL_BASE = oldMediaBase;
   await prisma.$disconnect();
+});
+
+test('the owner can delete an engaged guide and remove their guide history while preserving unrelated activity', async () => {
+  const organizerId = ids[0]!;
+  const guideUser = await user();
+  env.OBJECT_STORAGE_PUBLIC_URL_BASE = 'https://guide-deletion-media.invalid';
+  const mediaBase = `${env.OBJECT_STORAGE_PUBLIC_URL_BASE}/guide-media/${guideUser.id}`;
+  const guideVideo = `${mediaBase}/${randomUUID()}.mp4`;
+  const sharedPhoto = `${mediaBase}/${randomUUID()}.jpg`;
+  mediaSources.push(guideVideo, sharedPhoto);
+  const guide = await prisma.guideProfile.create({ data: {
+    userId: guideUser.id, experienceYears: 3, expertisePlaces: ['Jaipur'], languagesSpoken: ['English'],
+    hourlyRate: 500, dailyRate: 2500, availability: {}, identitySubmittedAt: new Date(), verifiedStatus: 'VERIFIED',
+    identityVerification: { create: {
+      documentType: 'AADHAAR', numberLastFour: '8421', payloadEncrypted: 'synthetic',
+      consentVersion: 'test', consentedAt: new Date(), purgeAfter: new Date(Date.now() + 86_400_000),
+    } },
+    packages: { create: { title: 'Day tour', description: '', price: 500, durationDays: 1, citiesIncluded: ['Jaipur'] } },
+    reels: { create: { videoUrl: guideVideo, thumbnailUrl: sharedPhoto } },
+  } });
+  const tripData = {
+    creatorId: organizerId, name: 'Guide removal trip', description: '', cities: ['Jaipur'],
+    startDate: new Date(Date.now() + 86_400_000), endDate: new Date(Date.now() + 172_800_000),
+    durationDays: 2, budget: 0, availableSeats: 3, totalSeats: 3, meetingPoint: 'Station', languages: [],
+  };
+  const trip = await prisma.trip.create({ data: { ...tripData, timeline: { create: { order: 0, city: 'Jaipur' } } }, include: { timeline: true } });
+  const separateTrip = await prisma.trip.create({ data: { ...tripData, name: 'Independent traveler trip', coverImage: sharedPhoto } });
+  expect(await canReadMedia(guideVideo, guideUser.id)).toBe(true);
+  const mediaTicket = issueMediaTicket(guideVideo, guideUser.id);
+  const assignment = await prisma.tripTimelineStopGuide.create({ data: {
+    guideProfileId: guide.id, tripTimelineStopId: trip.timeline[0]!.id, status: 'ACCEPTED',
+  } });
+  const proposal = await prisma.chatRoom.create({ data: {
+    guideAssignmentId: assignment.id,
+    members: { create: [{ userId: guideUser.id }, { userId: organizerId }] },
+  } });
+  const group = await prisma.chatRoom.create({ data: {
+    tripId: trip.id, isGroup: true,
+    members: { create: [{ userId: guideUser.id, guideOnly: true }, { userId: organizerId }] },
+  } });
+  const separateGroup = await prisma.chatRoom.create({ data: {
+    tripId: separateTrip.id, isGroup: true, members: { create: [{ userId: guideUser.id }, { userId: organizerId }] },
+  } });
+  await prisma.tripMember.create({ data: { tripId: separateTrip.id, userId: guideUser.id } });
+  const asset = await prisma.chatAttachment.create({ data: {
+    chatRoomId: group.id, ownerId: guideUser.id, bytes: Buffer.from([1]), contentType: 'image/png', attachedAt: new Date(),
+  } });
+  const guideMessage = await prisma.message.create({ data: {
+    chatRoomId: group.id, senderId: guideUser.id, mediaType: 'IMAGE', mediaUrl: `chat-private:${asset.id}`,
+  } });
+  const privateMessage = await prisma.message.create({ data: {
+    chatRoomId: proposal.id, senderId: organizerId, content: 'Guide proposal history',
+  } });
+  const join = await prisma.message.create({ data: {
+    chatRoomId: group.id, senderId: organizerId, subjectUserId: guideUser.id,
+    isSystem: true, unreadForSubject: true, content: 'Delete Test joined the group as a guide.',
+  } });
+  const remainingMessages = await prisma.message.createManyAndReturn({ data: [
+    { chatRoomId: group.id, senderId: organizerId, content: 'Regular group message' },
+    { chatRoomId: separateGroup.id, senderId: guideUser.id, content: 'Regular traveler message' },
+  ] });
+  const booking = await prisma.booking.create({ data: {
+    userId: organizerId, guideProfileId: guide.id, tripId: trip.id, type: 'GUIDE', travelDate: trip.startDate,
+    amount: 500, paymentStatus: 'SUCCESS', status: 'CONFIRMED',
+    payments: { create: { gateway: 'SYNTHETIC', gatewayTxnId: randomUUID(), amount: 500, status: 'SUCCESS' } },
+  }, include: { payments: true } });
+  await prisma.guideQuote.create({ data: { guideProfileId: guide.id, tripId: trip.id, amount: 500 } });
+  await prisma.review.create({ data: { guideProfileId: guide.id, bookingId: booking.id, reviewerName: 'Synthetic', rating: 5, comment: 'Synthetic' } });
+  await prisma.demoEntity.createMany({ data: [
+    { entityType: 'GUIDE', entityId: guide.id, createdBy: 'portal-owner' },
+    { entityType: 'GUIDE_BOOKING', entityId: booking.id, createdBy: 'portal-owner' },
+  ] });
+  const notices = await prisma.notification.createManyAndReturn({ data: [
+    { userId: guideUser.id, category: 'GUIDE_REVIEW', type: 'TRIP', title: 'Guide approved', content: '', time: 'Now' },
+    { userId: organizerId, guideAssignmentId: assignment.id, chatRoomId: proposal.id, type: 'TRIP', title: 'Guide proposal', content: '', time: 'Now' },
+    { userId: organizerId, bookingId: booking.id, type: 'TRIP', title: 'Guide booking', content: '', time: 'Now' },
+    { userId: organizerId, guideProfileId: guide.id, tripId: trip.id, type: 'TRIP', title: 'New guide quote', content: '', time: 'Now' },
+    { userId: organizerId, tripId: trip.id, type: 'TRIP', title: 'New guide quote', content: 'Delete Test quoted ₹500.00 to guide Guide removal trip.', time: 'Now' },
+  ] });
+  const ordinaryNotice = await prisma.notification.create({ data: {
+    userId: organizerId, tripId: trip.id, subjectUserId: guideUser.id, type: 'TRIP', title: 'Unrelated travel update', content: '', time: 'Now',
+  } });
+
+  const review = () => request(app).post(path('GUIDE', guide.id, 'preview')).set(auth());
+  const remove = (ticket: string) => request(app).post(path('GUIDE', guide.id, 'confirm')).set(auth())
+    .send({ ticket, confirmation: `DELETE ${guide.id}`, password });
+  const preview = await review();
+  expect(preview.status).toBe(200);
+  expect(preview.body.data).toMatchObject({ canDelete: true, blockers: [], title: 'Delete Test' });
+  expect(preview.body.data.impact.join(' ')).toContain('1 proposal chats and 3 messages');
+  await prisma.message.create({ data: { chatRoomId: proposal.id, senderId: guideUser.id, content: 'Arrived after preview' } });
+  expect((await remove(preview.body.data.ticket)).status).toBe(409);
+  expect(await prisma.guideProfile.findUnique({ where: { id: guide.id } })).not.toBeNull();
+  const deleted = await remove((await review()).body.data.ticket);
+  expect(deleted.status).toBe(200);
+  expect(deleted.body.data.deleted).toBe(true);
+
+  expect(await prisma.guideProfile.count({ where: { id: guide.id } })).toBe(0);
+  expect(await prisma.guideIdentityVerification.count({ where: { guideProfileId: guide.id } })).toBe(0);
+  expect(await prisma.guideReel.count({ where: { guideProfileId: guide.id } })).toBe(0);
+  expect(await prisma.deletedGuideMedia.count({ where: { source: guideVideo, erasedAt: null } })).toBe(1);
+  expect(await prisma.deletedGuideMedia.count({ where: { source: sharedPhoto } })).toBe(0);
+  expect(await canReadMedia(sharedPhoto, organizerId)).toBe(true);
+  expect((await request(app).get('/api/v1/media/read').query({ ticket: mediaTicket })).status).toBe(404);
+  expect(await prisma.tripTimelineStopGuide.count({ where: { guideProfileId: guide.id } })).toBe(0);
+  expect(await prisma.chatRoom.count({ where: { id: proposal.id } })).toBe(0);
+  expect(await prisma.chatRoomMember.count({ where: { chatRoomId: group.id, userId: guideUser.id } })).toBe(0);
+  expect(await prisma.chatAttachment.count({ where: { id: asset.id } })).toBe(0);
+  expect(await prisma.message.count({ where: { id: { in: [guideMessage.id, privateMessage.id, join.id] } } })).toBe(0);
+  expect(await prisma.notification.count({ where: { id: { in: notices.map(row => row.id) } } })).toBe(0);
+  expect(await prisma.booking.count({ where: { id: booking.id } })).toBe(0);
+  expect(await prisma.deletedGuideBookingLedger.findUnique({ where: { bookingId: booking.id } })).toMatchObject({
+    payments: [expect.objectContaining({ gatewayTxnId: booking.payments[0]!.gatewayTxnId, amount: '500.00' })],
+  });
+  expect(await prisma.demoEntity.count({ where: { entityId: { in: [guide.id, booking.id] } } })).toBe(0);
+  expect(await prisma.message.count({ where: { id: { in: remainingMessages.map(row => row.id) } } })).toBe(2);
+  expect(await prisma.tripMember.count({ where: { tripId: separateTrip.id, userId: guideUser.id } })).toBe(1);
+  expect(await prisma.notification.count({ where: { id: ordinaryNotice.id } })).toBe(1);
+  expect(await prisma.user.count({ where: { id: guideUser.id } })).toBe(1);
+  const organizer = { Authorization: `Bearer ${normal}` };
+  expect((await request(app).get(`/api/v1/guides/${guide.id}`).set(organizer)).status).toBe(404);
+  expect((await request(app).post(`/api/v1/guides/assignments/${assignment.id}/chat`).set(organizer)).status).toBe(404);
+  const history = await request(app).get(`/api/v1/chats/${group.id}/messages`).set(organizer);
+  expect(history.status).toBe(200);
+  expect(JSON.stringify(history.body.data)).toContain('Regular group message');
+  expect(JSON.stringify(history.body.data)).not.toContain('joined the group as a guide');
 });
 test('ordinary users and anonymous callers cannot review or delete', async () => {
   const u = await user();

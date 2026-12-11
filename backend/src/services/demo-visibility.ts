@@ -245,7 +245,7 @@ export async function canReceiveDemoEvent(userId: string, context: Record<string
   if (!hasEntityContext && notificationId) {
     const notification = await prisma.notification.findUnique({
       where: { id: notificationId },
-      select: { guideAssignmentId: true, tripId: true, joinRequestId: true, bookingId: true, subjectUserId: true, chatRoomId: true, demoComponentId: true },
+      select: { guideProfileId: true, guideAssignmentId: true, tripId: true, joinRequestId: true, bookingId: true, subjectUserId: true, chatRoomId: true, demoComponentId: true },
     });
     if (notification) eventContext = {
       ...context,
@@ -392,6 +392,7 @@ export async function demoNotificationVisibilityWhere(userId: string, administra
     ...(allHiddenTrips.length ? [{ tripTimelineStop: { tripId: { in: allHiddenTrips } } }] : []),
   ] }, select: { id: true } }) : [];
   return { AND: [
+    { OR: [{ guideProfileId: null }, { guideProfileId: { notIn: hiddenGuides } }] },
     { OR: [{ guideAssignmentId: null }, { guideAssignmentId: { notIn: hiddenAssignments.map(row => row.id) } }] },
     { OR: [{ tripId: null }, { tripId: { notIn: allHiddenTrips } }] },
     { OR: [{ joinRequestId: null }, { joinRequestId: { notIn: hiddenRequestIds } }] },

@@ -6,7 +6,7 @@ import { NotificationCategory, type Prisma } from '@prisma/client';
 import prisma from '../../services/db';
 import { logger } from '../../lib/logger';
 import { requireUserId } from '../../lib/auth-context';
-import { attachmentRef, decodeChatImage, readAttachment, visibleChatMedia } from '../../services/chat-attachments';
+import { attachmentRef, decodeChatImage, lockChatRoomWrite, readAttachment, visibleChatMedia } from '../../services/chat-attachments';
 import { audienceForMessage, recordDelivery, statusesForOwnMessages } from '../../services/message-status';
 import { canAccessDemoChatRoom, canAccessDemoComponent, canAccessDemoEntity, emitDemoAwareChatRoomEvent, emitDemoAwareUserEvent, hiddenDemoEntityIds, isDemoAdministrator } from '../../services/demo-visibility';
 
@@ -979,6 +979,7 @@ router.post('/attachments', async (req, res) => {
   catch { return res.status(400).json({ ok: false, error: { code: 'INVALID_IMAGE', message: 'Choose a JPEG, PNG or WebP image under 5 MB.' } }); }
   const asset = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
+    await lockChatRoomWrite(tx, parsed.data.chatRoomId, userId);
     const counts = await tx.chatAttachment.findMany({
       where: { ownerId: userId, createdAt: { gte: new Date(Date.now() - 86_400_000) } },
       select: { attachedAt: true },

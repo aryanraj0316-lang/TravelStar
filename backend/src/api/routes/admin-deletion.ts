@@ -132,6 +132,11 @@ router.post(
       throw error;
     }
     if (input.entityType === 'DESTINATION') await invalidateTrendingDestinations();
+    if (input.entityType === 'GUIDE') {
+      const io = req.app.get('socketio');
+      io?.emit('demoVisibilityChanged');
+      io?.emit('guideListingsChanged');
+    }
     if (input.entityType === 'USER') {
       void req.app.get('socketio')?.in(input.entityId).disconnectSockets(true);
       void removeUserLocation(input.entityId).catch(() => undefined);

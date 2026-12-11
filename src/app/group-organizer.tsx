@@ -1979,6 +1979,14 @@ export default function GroupOrganizerScreen() {
     }
   }, [creationSubTab, selectedCreation, fetchTripTimeline, identityRevision]);
 
+  useEffect(() => eventBus.on('guideListingsChanged', () => {
+    if (creationSubTab === 'checkpoints' && selectedCreation) {
+      setTimelineStops([]);
+      void fetchTripTimeline(selectedCreation.id);
+    }
+    if (currentTour) void fetchTripQuotes(currentTour.id);
+  }), [creationSubTab, selectedCreation, fetchTripTimeline, currentTour, fetchTripQuotes]);
+
   useEffect(() => {
     if (creationSubTab === 'approvals' && selectedCreation) {
       void fetchTripInquiries(selectedCreation.id);

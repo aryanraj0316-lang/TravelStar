@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import type { Prisma } from '@prisma/client';
 import type { RequestHandler } from 'express';
 import prisma from './db';
 import { env } from '../config/env';
@@ -73,16 +74,16 @@ export function canonicalMediaUrl(value: string): string {
 
 type Component = (typeof DEMO_COMPONENTS)[number];
 type Link = { type: DemoEntityType; id: string; owner?: string | null; component?: Component; private?: boolean };
-export async function mediaLinks(source: string): Promise<Link[]> {
+export async function mediaLinks(source: string, db: Prisma.TransactionClient = prisma): Promise<Link[]> {
   const asset = managedMediaSource(source);
   const match = asset?.local ? { endsWith: `/uploads/${asset.key}` } : source;
   const [profiles, trips, stories, guides, reels, destinations] = await Promise.all([
-    prisma.profile.findMany({ where: { OR: [{ avatarUrl: match }, { coverPhotoUrl: match }] }, select: { userId: true } }),
-    prisma.trip.findMany({ where: { coverImage: match }, select: { id: true, creatorId: true, privacy: true } }),
-    prisma.travelStory.findMany({ where: { OR: [{ mediaUrl: match }, { coverImg: match }] }, select: { id: true, userId: true } }),
-    prisma.guideProfile.findMany({ where: { licensePhotoUrl: match }, select: { id: true, userId: true } }),
-    prisma.guideReel.findMany({ where: { OR: [{ videoUrl: match }, { thumbnailUrl: match }] }, select: { guideProfileId: true, guide: { select: { userId: true, reviewOnly: true } } } }),
-    prisma.destination.findMany({ where: { image: match }, select: { id: true } }),
+    db.profile.findMany({ where: { OR: [{ avatarUrl: match }, { coverPhotoUrl: match }] }, select: { userId: true } }),
+    db.trip.findMany({ where: { coverImage: match }, select: { id: true, creatorId: true, privacy: true } }),
+    db.travelStory.findMany({ where: { OR: [{ mediaUrl: match }, { coverImg: match }] }, select: { id: true, userId: true } }),
+    db.guideProfile.findMany({ where: { licensePhotoUrl: match }, select: { id: true, userId: true } }),
+    db.guideReel.findMany({ where: { OR: [{ videoUrl: match }, { thumbnailUrl: match }] }, select: { guideProfileId: true, guide: { select: { userId: true, reviewOnly: true } } } }),
+    db.destination.findMany({ where: { image: match }, select: { id: true } }),
   ]);
   return [
     ...profiles.map(p => ({ type: 'USER' as const, id: p.userId, owner: p.userId })),
@@ -95,16 +96,18 @@ export async function mediaLinks(source: string): Promise<Link[]> {
 }
 
 export async function canReadMedia(source: string, viewer: string | null, portal = false): Promise<boolean> {
-  if (!managedMediaSource(source)) return false;
+  const asset = managedMediaSource(source);
+  if (!asset) return false;
   const account = viewer && !portal ? await prisma.user.findUnique({ where: { id: viewer }, select: { role: true } }) : null;
   if (viewer && !portal && !account) return false;
   const administrator = portal || account?.role === 'ADMIN';
   const links = await mediaLinks(source);
+  if (!links.length && asset.key.startsWith('guide-media/') &&
+      await prisma.deletedGuideMedia.findUnique({ where: { source }, select: { source: true } })) return false;
   if (administrator) return true;
   // Unattached uploads are readable only to the uploading owner, never by
   // guessing a key. After association, every linked entity must be visible.
   if (!links.length) {
-    const asset = managedMediaSource(source)!;
     return !!viewer && (asset.local ? asset.key.startsWith(`story-${viewer}-`) : asset.key.split('/')[1] === viewer);
   }
   const safety = await safetySets(viewer ?? undefined);

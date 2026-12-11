@@ -1,4 +1,6 @@
 import { blockedBetween } from './content-safety';
+import type { Prisma } from '@prisma/client';
+import { ApiError } from '../lib/http';
 import prisma from './db';
 import { canAccessDemoChatRoom, canAccessDemoEntity } from './demo-visibility';
 
@@ -10,6 +12,13 @@ export function attachmentId(ref: string | null | undefined): string | null {
 }
 // Never return legacy public URLs, local file paths or inline data to clients.
 export const visibleChatMedia = (ref: string | null | undefined) => (attachmentId(ref) ? ref : null);
+
+export async function lockChatRoomWrite(tx: Prisma.TransactionClient, chatRoomId: string, userId: string) {
+  await tx.$queryRaw`SELECT "id" FROM "ChatRoom" WHERE "id" = ${chatRoomId} FOR KEY SHARE`;
+  if (!(await tx.chatRoomMember.findUnique({
+    where: { chatRoomId_userId: { chatRoomId, userId } }, select: { id: true },
+  }))) throw new ApiError(403, 'FORBIDDEN', 'You are not a member of this chat room.');
+}
 
 export function decodeChatImage(base64: string, contentType: string): Buffer {
   if (base64.length > Math.ceil(MAX_CHAT_IMAGE_BYTES / 3) * 4) {

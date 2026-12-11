@@ -38,8 +38,9 @@ export async function updatePrivateProfile(userId: string, data: Prisma.ProfileU
   });
 }
 
-export async function setGuideBroadcast(userId: string, active: boolean) {
+export async function setGuideBroadcast(userId: string, guideId: string, active: boolean) {
   return withLocationLock(userId, async (tx) => {
+    if (!(await tx.guideProfile.findFirst({ where: { id: guideId, userId }, select: { id: true } }))) return false;
     const profile = await tx.profile.findUnique({ where: { userId } });
     if (!profile || (active && !profile.locationSharing)) return false;
     await tx.profile.update({ where: { userId }, data: { guideLocationActive: active } });
