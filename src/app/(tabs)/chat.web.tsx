@@ -929,6 +929,7 @@ function ChatScreen() {
     typingUser,
     clearChatUnread,
     checkUnreadChats,
+    markChatRoomRead,
     checkUnreadNotifications,
     refreshTrips,
     isLoggedIn,
@@ -1130,8 +1131,7 @@ function ChatScreen() {
         });
       });
 
-      apiService
-        .markChatRead(selectedRoomId)
+      markChatRoomRead(selectedRoomId)
         .then(() => {
           checkUnreadChats();
           checkUnreadNotifications();
@@ -1209,7 +1209,7 @@ function ChatScreen() {
               const otherRooms = prevRooms.filter((r) => !isMatch(r));
 
               if (existingRoom) {
-                const isMe = lastMsg.senderName === profile.name;
+                const isMe = lastMsg.senderId ? lastMsg.senderId === profile.id : lastMsg.senderName === profile.name;
                 const isSystemMsg = lastMsg.senderRole === 'SYSTEM' || lastMsg.senderName === 'System' || lastMsg.isSystem;
                 const displayContent = lastMsg.mediaType === 'IMAGE'
                   ? (lastMsg.content && !lastMsg.content.includes('📷') ? lastMsg.content : 'Photo')
@@ -1333,7 +1333,7 @@ function ChatScreen() {
 
       // Someone else's message has now really reached this device.
       const isMineArriving =
-        latestMsg.senderId === profile.id || !!(profile.name && latestMsg.senderName === profile.name);
+        latestMsg.senderId ? latestMsg.senderId === profile.id : !!(profile.name && latestMsg.senderName === profile.name);
       if (!isMineArriving && !isSystemMsg && latestMsg.id) {
         socketService.markDelivered(key, [latestMsg.id]);
       }
@@ -1344,7 +1344,7 @@ function ChatScreen() {
           return prev;
         }
 
-        const isMe = latestMsg.senderId === profile.id || !!(profile.name && latestMsg.senderName === profile.name);
+        const isMe = latestMsg.senderId ? latestMsg.senderId === profile.id : !!(profile.name && latestMsg.senderName === profile.name);
         const dupIdx = isMe
           ? roomMsgs.findIndex(
             (m) =>
@@ -1418,7 +1418,7 @@ function ChatScreen() {
 
       setInboxRooms((prevRooms) => {
         const nowIso = new Date().toISOString();
-        const isMe = latestMsg.senderId === profile.id || !!(profile.name && latestMsg.senderName === profile.name);
+        const isMe = latestMsg.senderId ? latestMsg.senderId === profile.id : !!(profile.name && latestMsg.senderName === profile.name);
         const isSystemMsg = latestMsg.senderRole === 'SYSTEM' || latestMsg.senderName === 'System' || (latestMsg as any).isSystem;
         const displayContent = latestMsg.mediaType === 'IMAGE'
           ? (latestMsg.content && !latestMsg.content.includes('📷') ? latestMsg.content : 'Photo')
@@ -3383,8 +3383,7 @@ function ChatScreen() {
                         return !isMatch;
                       });
                     });
-                    apiService
-                      .markChatRead(roomId)
+                    markChatRoomRead(roomId)
                       .then(() => {
                         setInboxRooms((prev) =>
                           prev.map((r) => (r.id === roomId ? { ...r, unreadCount: 0 } : r)),

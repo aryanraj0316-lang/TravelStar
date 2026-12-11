@@ -137,6 +137,7 @@ enum NotificationType {
 }
 
 enum NotificationCategory {
+  GUIDE_MESSAGE
   GUIDE_REVIEW
   JOIN_ACCEPTED
   CHAT_ADDED
@@ -1173,6 +1174,8 @@ model ChatRoomMember {
 }
 
 model Message {
+  unreadForSubject Boolean @default(false)
+  guideMessageNotifications Notification[] @relation("GuideMessageNotice")
   subjectUserId String?
   subject User? @relation("MessageSubject", fields: [subjectUserId], references: [id], onDelete: Cascade)
   id          String                   @id @default(uuid())
@@ -1398,8 +1401,10 @@ model PortalAdminLog {
 /// Private owner-portal inbox, separate from application-user notifications.
 model AdminNotification {
   id String @id @default(uuid())
-  guideProfileId String
-  guideProfile GuideProfile @relation(fields: [guideProfileId], references: [id], onDelete: Cascade)
+  guideProfileId String?
+  guideProfile GuideProfile? @relation(fields: [guideProfileId], references: [id], onDelete: Cascade)
+  entityType String @default("GUIDE")
+  entityId String?
   kind String
   title String
   content String
@@ -1408,6 +1413,7 @@ model AdminNotification {
   readAt DateTime?
   @@index([readAt, createdAt])
   @@index([guideProfileId])
+  @@index([entityType, entityId])
 }
 
 /// A centralized visibility restriction for any database-backed entity or
@@ -1460,6 +1466,9 @@ model MapPin {
 }
 
 model Notification {
+  sourceMessageId String?
+  sourceMessage Message? @relation("GuideMessageNotice", fields: [sourceMessageId], references: [id], onDelete: Cascade)
+  @@unique([sourceMessageId, userId])
   guideAssignmentId String?
   @@index([guideAssignmentId])
   subjectUserId String?

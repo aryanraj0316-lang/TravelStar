@@ -14,6 +14,7 @@ type MessageListener = (data: {
   /** The enquiry's trip organizer — compare against the viewer's own id to
    *  tell whether *this* client is the organizer's side of the thread. */
   inquiryOrganizerId?: string | null;
+  guideAssignmentId?: string | null;
 }) => void;
 type SOSListener = (data: SOSAlert) => void;
 type SOSResolvedListener = (data: {
@@ -45,6 +46,8 @@ type PresenceListener = (data: { userIds: string[] } | { userId: string; online:
 
 class SocketService {
   private socket: Socket | null = null;
+  private connecting = false;
+  private connectionGeneration = 0;
 
   // Fresh arrays on every connect() — see disconnect(), which used to leave
   // these populated so listeners accumulated across logout/login cycles.
@@ -59,10 +62,13 @@ class SocketService {
   private presenceListeners: PresenceListener[] = [];
 
   async connect() {
-    if (this.socket && this.socket.connected) return;
+    if (this.connecting || this.socket?.connected || this.socket?.active) return;
+    this.connecting = true;
+    const generation = this.connectionGeneration;
 
     try {
       const token = await secureStorage.getItem('accessToken').catch(() => null);
+      if (generation !== this.connectionGeneration) return;
       if (!token) {
         logger.warn('[SocketService] No access token — skipping connect.');
         return;
@@ -95,7 +101,10 @@ class SocketService {
       });
 
       // Catch up identity edits made while this device was offline.
-      this.socket.on('connect', () => eventBus.emit('profileChanged', { userId: '' }));
+      this.socket.on('connect', () => {
+        eventBus.emit('profileChanged', { userId: '' });
+        eventBus.emit('chatConnectionRestored', undefined);
+      });
       this.socket.on('safetyChanged', () => eventBus.emit('safetyChanged', undefined));
       // Contains no entity details. It only tells clients to discard cached
       // server data after an administrator changes a Demo Mode allowlist.
@@ -110,6 +119,7 @@ class SocketService {
           message: Message;
           inquiryTripId?: string | null;
           inquiryOrganizerId?: string | null;
+          guideAssignmentId?: string | null;
         }) => {
           this.messageListeners.forEach((l) => l(data));
         },
@@ -153,6 +163,9 @@ class SocketService {
 
       this.socket.on('disconnect', (reason: string) => {});
 
+      const connection = this.socket;
+      let retriedAuth = false;
+      connection.on('connect', () => { retriedAuth = false; });
       this.socket.on('connect_error', (err: Error) => {
         logger.warn(`[SocketService] Connection notice:`, err?.message || err);
         // The server's socketAuthMiddleware rejects with this exact message
@@ -163,8 +176,11 @@ class SocketService {
         // above) will retry on its normal schedule regardless; this just
         // gives the next attempt a real token to pick up via the auth
         // callback, rather than retrying the same dead one for 10 attempts.
-        if (err?.message === 'UNAUTHORIZED') {
+        if (err?.message === 'UNAUTHORIZED' && !retriedAuth) {
+          retriedAuth = true;
           void refreshSession().then((outcome) => {
+            if (this.socket !== connection || generation !== this.connectionGeneration) return;
+            if ('token' in outcome && !connection.active) connection.connect();
             // Only a refused refresh token ends the session; being offline
             // or hitting a cold server just means try again later.
             if (!('rejected' in outcome)) return;
@@ -183,10 +199,14 @@ class SocketService {
       });
     } catch (e) {
       logger.warn('[SocketService] Error initializing Socket.io client:', e);
+    } finally {
+      if (generation === this.connectionGeneration) this.connecting = false;
     }
   }
 
   disconnect() {
+    this.connectionGeneration++;
+    this.connecting = false;
     if (this.socket) {
       this.socket.disconnect();
       this.socket = null;

@@ -21,7 +21,7 @@ import { decryptGuideIdentity, encryptGuideIdentity, guideIdentitySchema, identi
 import { requireApprovedGuide } from '../../services/guide-identity';
 import { canonicalGuidePlaces, guidePlaces } from '../../services/guide-places';
 import { changeGuideRate, decideGuideAssignment, revalidateGuideAssignments } from '../../services/guide-engagements';
-import { acceptedTripGuides, ensureGuideGroup } from '../../services/guide-group';
+import { acceptedTripGuides, deliverGuideGroupJoin, ensureGuideGroup } from '../../services/guide-group';
 import { ApiError } from '../../lib/http';
 import { blockedBetween } from '../../services/content-safety';
 
@@ -89,14 +89,15 @@ for (const endpoint of ['rate', 'rate-decision'] as const) router.post(`/assignm
   const recipient = endpoint === 'rate' ? row.tripTimelineStop.trip.creatorId : row.guideProfile.userId;
   const title = endpoint === 'rate' ? 'Guide proposed a custom rate' : 'Organizer responded to your guide rate';
   const result = await prisma.$transaction(async tx => {
-    const updated = await changeGuideRate(tx, id, userId, input.revision, input);
+    const { updated, groupJoin } = await changeGuideRate(tx, id, userId, input.revision, input);
     await tx.notification.create({ data: { userId: recipient, guideAssignmentId: id, tripId: row.tripTimelineStop.tripId,
       type: 'TRIP', title, content: endpoint === 'rate' ? 'Review the custom trip fee in Guides. Chat with the guide if needed.' : updated.status === 'ACCEPTED' ? 'Your custom rate was accepted. You are confirmed as a guide and can open the trip group.' : 'Your custom rate was declined. Contact the organizer if you want to discuss another proposal.', time: 'Just now' } });
-    return updated;
+    return { updated, groupJoin };
   }, { isolationLevel: 'Serializable' });
+  await deliverGuideGroupJoin(req.app.get('socketio'), result.groupJoin);
   await sendPushToUsers([recipient], 'TRIP', { title, body: 'Open your guide proposal to see the update.',
     data: { screen: endpoint === 'rate' ? 'group-organizer' : 'travel-guide', tripId: row.tripTimelineStop.tripId, guideAssignmentId: id } });
-  return res.json({ ok: true, data: result });
+  return res.json({ ok: true, data: result.updated });
 });
 
 router.get('/places', (_req, res) => res.json({ ok: true, data: guidePlaces }));
@@ -129,7 +130,7 @@ router.get('/assignments', async (req, res) => {
         !(await canAccessDemoEntity('USER', row.tripTimelineStop.trip.creatorId, userId, isDemoAdministrator(req)))) continue;
     let chatRoomId: string | null = null;
     if (row.status === 'ACCEPTED' && (await acceptedTripGuides(prisma, row.tripTimelineStop.tripId)).some(r => r.id === row.id))
-      chatRoomId = await ensureGuideGroup(prisma, row.tripTimelineStop.tripId, userId);
+      chatRoomId = (await ensureGuideGroup(prisma, row.tripTimelineStop.tripId, userId)).chatRoomId;
     visible.push({ id: row.id, revision: row.revision, status: row.status, amount: row.offeredAmount.toFixed(2),
       customAmount: row.customAmount?.toFixed(2) ?? null, chatRoomId,
       note: row.note, city: row.tripTimelineStop.city, trip: row.tripTimelineStop.trip });
@@ -143,12 +144,13 @@ router.post('/assignments/:assignmentId/decision', async (req, res) => {
   const record = await prisma.tripTimelineStopGuide.findUnique({ where: { id: assignmentId }, include: { tripTimelineStop: { include: { trip: true } }, guideProfile: true } });
   if (!record || record.guideProfile.userId !== userId || !(await canAccessDemoEntity('TRIP', record.tripTimelineStop.tripId, userId, isDemoAdministrator(req)))) throw new ApiError(404, 'NOT_FOUND', 'Guide request not found.');
   const result = await prisma.$transaction(async tx => {
-    const updated = await decideGuideAssignment(tx, assignmentId, userId, input.revision, input.decision);
+    const { updated, groupJoin } = await decideGuideAssignment(tx, assignmentId, userId, input.revision, input.decision);
     await tx.notification.create({ data: { userId: record.tripTimelineStop.trip.creatorId, tripId: record.tripTimelineStop.tripId, guideAssignmentId: assignmentId, type: 'TRIP', title: input.decision === 'ACCEPTED' ? 'Guide request accepted' : 'Guide request declined', content: input.decision === 'ACCEPTED' ? 'Your guide accepted the displayed fee and trip dates. Open Guides to view the assignment.' : 'Your guide declined this request. You can request another available guide.', time: 'Just now' } });
-    return updated;
+    return { updated, groupJoin };
   }, { isolationLevel: 'Serializable' });
+  await deliverGuideGroupJoin(req.app.get('socketio'), result.groupJoin);
   await sendPushToUsers([record.tripTimelineStop.trip.creatorId], 'TRIP', { title: input.decision === 'ACCEPTED' ? 'Guide request accepted' : 'Guide request declined', body: 'Open the organizer portal to review your guide request.', data: { screen: 'group-organizer', tripId: record.tripTimelineStop.tripId, guideAssignmentId: assignmentId } });
-  return res.json({ ok: true, data: result });
+  return res.json({ ok: true, data: result.updated });
 });
 
 router.param('id', (req, res, next, id) => {

@@ -1,3 +1,4 @@
+import { createGuideChatNotices, deliverGuideChatNotice } from './services/guide-chat-notifications';
 import { assertCanPost, assertRoomContact, blockedBetween } from './services/content-safety';
 import { acceptedTripGuides } from './services/guide-group';
 import { attachmentId } from './services/chat-attachments';
@@ -276,22 +277,20 @@ export function createSocketServer(httpServer: HttpServer): Server {
           latitude: isLocation ? (latitude ?? null) : null,
           longitude: isLocation ? (longitude ?? null) : null,
         };
-        const saveMessage = photoId ? prisma.$transaction(async (tx) => {
-          const attached = await tx.chatAttachment.updateMany({
-            where: { id: photoId, ownerId: userId, chatRoomId: effectiveChatRoomId },
-            data: { attachedAt: new Date() },
-          });
-          return attached.count ? tx.message.create({ data }) : null;
-        }) : prisma.message.create({ data });
-
-        const [savedMsg, sender, chatRoom] = await Promise.all([
-          saveMessage,
+        const [sender, chatRoom] = await Promise.all([
           prisma.user.findUnique({ where: { id: userId }, include: { profile: true } }),
-          prisma.chatRoom.findUnique({
-            where: { id: effectiveChatRoomId },
-            include: { trip: true, inquiryTrip: { select: { id: true, name: true, creatorId: true } } },
-          }),
+          prisma.chatRoom.findUnique({ where: { id: effectiveChatRoomId }, include: { trip: true, inquiryTrip: { select: { id: true, name: true, creatorId: true } } } }),
         ]);
+        const saved = await prisma.$transaction(async tx => {
+          if (photoId) {
+            const attached = await tx.chatAttachment.updateMany({ where: { id: photoId, ownerId: userId, chatRoomId: effectiveChatRoomId }, data: { attachedAt: new Date() } });
+            if (!attached.count) return null;
+          }
+          const message = await tx.message.create({ data });
+          const notices = chatRoom?.guideAssignmentId ? await createGuideChatNotices(tx, message, chatRoom.guideAssignmentId) : [];
+          return { message, notices };
+        });
+        const savedMsg = saved?.message;
 
         if (!savedMsg) {
           socket.emit('sendMessageError', { message: 'Use a private photo uploaded to this room.' });
@@ -344,9 +343,11 @@ export function createSocketServer(httpServer: HttpServer): Server {
         const recipients = await prisma.chatRoomMember.findMany({ where: { chatRoomId: effectiveChatRoomId }, select: { userId: true } });
         await Promise.all(recipients.map(async member => {
           if (!await blockedBetween(userId, member.userId) && await canAccessDemoChatRoom(effectiveChatRoomId, member.userId)) {
-            io.to(member.userId).emit('messageReceived', { roomId: effectiveChatRoomId, message: newMsg, inquiryTripId, inquiryOrganizerId });
+            io.to(member.userId).emit('messageReceived', { roomId: effectiveChatRoomId, message: newMsg, inquiryTripId, inquiryOrganizerId, guideAssignmentId: chatRoom?.guideAssignmentId ?? null });
           }
         }));
+
+        await Promise.all((saved?.notices ?? []).map(notice => deliverGuideChatNotice(io, notice)));
 
         // A pre-join enquiry needs the organizer to actually come back to
         // it, and a socket broadcast only reaches them if they happen to be

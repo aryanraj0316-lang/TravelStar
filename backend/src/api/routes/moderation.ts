@@ -1,3 +1,4 @@
+import { createAdminNotice } from '../../services/admin-notifications';
 import { Router } from 'express';
 import { z } from 'zod';
 import rateLimit from 'express-rate-limit';
@@ -183,7 +184,11 @@ router.post('/reports', reportLimiter, async (req, res) => {
   if (!target || !(await demoAllowsSafetyTarget(kind, targetId, reporterId, isDemoAdministrator(req)))) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Content is unavailable to this account.' } });
   const duplicate = await prisma.safetyReport.findFirst({ where: { reporterId, kind, targetId, status: 'OPEN' } });
   if (duplicate) return res.json({ ok: true, data: { id: duplicate.id, status: duplicate.status } });
-  const report = await prisma.safetyReport.create({ data: { reporterId, kind, targetId, reason, details, subjectUserId: target.authorId, evidence: target.evidence } });
+  const report = await prisma.$transaction(async tx => {
+    const created = await tx.safetyReport.create({ data: { reporterId, kind, targetId, reason, details, subjectUserId: target.authorId, evidence: target.evidence } });
+    await createAdminNotice(tx, { entityType: 'SAFETY_REPORT', entityId: created.id, kind: 'SAFETY_REPORT', title: 'Safety report requires review', content: 'Review the reported account or content through the safety records.', dedupeKey: `safety-report:${created.id}` });
+    return created;
+  });
   // The queue is the durable source of truth; email is only an alert and
   // must never turn a saved report into a false failure or leak evidence.
   void sendEmail({ to: '1bharatgo@gmail.com', subject: 'Yatrenzo safety report requires review', text: `Report ${report.id} (${reason}). Sign in to Safety & reports with a moderator account to review it.`, html: `<p>Safety report ${report.id} (${reason}). Review the moderator queue in Yatrenzo.</p>` }).catch(e => logger.warn('[Safety] Report alert failed', e));

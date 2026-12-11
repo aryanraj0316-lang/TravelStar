@@ -1,3 +1,4 @@
+import { createAdminNotice } from './admin-notifications';
 import crypto from 'node:crypto';
 import Razorpay from 'razorpay';
 import type { Prisma } from '@prisma/client';
@@ -292,6 +293,8 @@ async function completePayment(
             data: { ...orderData, status: 'CAPTURED', capturedAt: new Date(), verificationToken: token },
             include: { joinRequest: { include: { trip: true } } },
           });
+          await createAdminNotice(tx, { entityType: 'PAYMENT', entityId: order.id, kind: 'PAYMENT_CAPTURED',
+            title: 'Trip booking payment received', content: 'Review the captured payment, settlement and organizer payout.', dedupeKey: `payment-captured:${order.id}` });
           if (order.gateway === 'RAZORPAY' || order.payoutUpiId) {
             const trip = order.joinRequest.trip;
             const room = await tx.chatRoom.upsert({
@@ -748,6 +751,7 @@ export async function refundOrder(orderId: string, requested: Decimal, reason: s
     const e = err as { error?: { description?: string }; message?: string } | undefined;
     const message = e?.error?.description ?? e?.message ?? String(err);
     logger.error('[TripPayments] Refund failed; order restored to CAPTURED', { orderId, err: message });
+    await createAdminNotice(prisma, { entityType: 'PAYMENT', entityId: orderId, kind: 'REFUND_FAILED', title: 'Booking refund needs attention', content: 'A refund attempt failed. Review the payment and refund status before taking any action.', dedupeKey: `refund-failed:${orderId}` }).catch(() => logger.warn('[TripPayments] Could not save admin refund alert.'));
     return { ok: false, reason: 'GATEWAY_ERROR', message };
   }
 
@@ -759,6 +763,7 @@ export async function refundOrder(orderId: string, requested: Decimal, reason: s
   }
 
   logger.log(`[TripPayments] Refunded ${amount} (${order.gateway}) on order ${orderId}: ${reason}`);
+  await createAdminNotice(prisma, { entityType: 'PAYMENT', entityId: orderId, kind: 'REFUND_RECORDED', title: 'Booking refund recorded', content: 'A refund was recorded. Review its gateway status and any organizer payout adjustment.', dedupeKey: `refund-recorded:${orderId}:${amount.toFixed(2)}` }).catch(() => logger.warn('[TripPayments] Could not save admin refund alert.'));
   return { ok: true, refundedAmount: amount, alreadyRefunded: false };
 }
 

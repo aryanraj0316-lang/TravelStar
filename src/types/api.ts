@@ -38,6 +38,7 @@ export interface AuthResponse {
 // ── Notifications ─────────────────────────────────────────────────────
 
 export type NotificationCategory =
+  | 'GUIDE_MESSAGE'
   | 'GUIDE_REVIEW'
   | 'JOIN_REQUEST'
   | 'JOIN_ACCEPTED'
@@ -49,6 +50,22 @@ export type NotificationCategory =
   | 'HAZARD'
   | 'ANNOUNCEMENT'
   | 'SYSTEM';
+
+export interface AdminNotificationTarget {
+  entityType: 'GUIDE' | 'PAYMENT' | 'SAFETY_REPORT';
+  entityId: string | null;
+  targetUserId: string | null;
+}
+export interface AdminNotificationItem extends AdminNotificationTarget {
+  id: string; guideProfileId: string | null; kind: string; title: string; content: string;
+  applicantName: string; guideStatus: string | null; createdAt: string; readAt: string | null;
+  context: string | null; amount: string | null; paymentMode: string | null; status: string;
+  available: boolean; actionRequired: boolean;
+}
+export interface AdminNotificationPage {
+  count: number; items: AdminNotificationItem[]; next: string | null; unreadGuideAlerts: number;
+  attention: { guides: number; payouts: number; reports: number; total: number };
+}
 
 export interface AppNotification {
   id: string;

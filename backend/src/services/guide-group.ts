@@ -1,5 +1,9 @@
-import type { Prisma } from '@prisma/client';
+import type { Message, Prisma } from '@prisma/client';
+import type { Server } from 'socket.io';
 import prisma from './db';
+import { canReceiveDemoEvent, emitDemoAwareUserEvent } from './demo-visibility';
+import { blockedBetween } from './content-safety';
+import { logger } from '../lib/logger';
 import { guideContextHash } from './guide-assignment-context';
 import { guideCoversStop } from './guide-route-matching';
 
@@ -31,7 +35,7 @@ export async function acceptedTripGuides(db: Db, tripId: string) {
     );
   });
 }
-export async function ensureGuideGroup(db: Db, tripId: string, userId: string) {
+export async function ensureGuideGroup(db: Db, tripId: string, userId: string, announce = false) {
   const trip = await db.trip.findUniqueOrThrow({ where: { id: tripId }, select: { name: true, creatorId: true } });
   const room = await db.chatRoom.upsert({
     where: { tripId },
@@ -43,12 +47,48 @@ export async function ensureGuideGroup(db: Db, tripId: string, userId: string) {
     create: { chatRoomId: room.id, userId: trip.creatorId },
     update: {},
   });
-  await db.chatRoomMember.upsert({
-    where: { chatRoomId_userId: { chatRoomId: room.id, userId } },
-    create: { chatRoomId: room.id, userId, guideOnly: true },
-    update: {},
+  const added = await db.chatRoomMember.createMany({
+    data: [{ chatRoomId: room.id, userId, guideOnly: true }],
+    skipDuplicates: true,
   });
-  return room.id;
+  let message: Message | null = null;
+  if (announce && added.count) {
+    const guide = await db.user.findUnique({ where: { id: userId }, select: { profile: true } });
+    const name = [guide?.profile?.firstName, guide?.profile?.lastName].filter(Boolean).join(' ') || 'A guide';
+    message = await db.message.create({ data: {
+      chatRoomId: room.id, senderId: trip.creatorId, subjectUserId: userId,
+      content: `${name} joined the group as a guide.`, isSystem: true, unreadForSubject: true, mediaType: 'NONE',
+    } });
+  }
+  return { chatRoomId: room.id, tripId, tripName: trip.name, userId, message };
+}
+
+export async function deliverGuideGroupJoin(io: Server | undefined, join: Awaited<ReturnType<typeof ensureGuideGroup>> | null) {
+  if (!join?.message || !io) return;
+  const { message, chatRoomId, tripId, tripName, userId } = join;
+  const timestamp = message.createdAt.toISOString();
+  const broadcast = async () => {
+    const [guide, members] = await Promise.all([
+      prisma.guideProfile.findUnique({ where: { userId }, select: { id: true } }),
+      prisma.chatRoomMember.findMany({ where: { chatRoomId }, select: { userId: true } }),
+    ]);
+    if (!guide) return;
+    const context = { chatRoomId, guideProfileId: guide.id, subjectUserId: userId };
+    await Promise.all(members.map(async member => {
+      if (!(await canReceiveDemoEvent(member.userId, context))) return;
+      if (member.userId !== userId && await blockedBetween(member.userId, userId)) return;
+      io.to(member.userId).emit('messageReceived', { roomId: chatRoomId, message: {
+        id: message.id, senderId: message.senderId, senderName: 'System', senderRole: 'SYSTEM',
+        content: message.content, timestamp, createdAt: timestamp, mediaType: 'NONE', isSystem: true,
+      } });
+    }));
+  };
+  const results = await Promise.allSettled([
+    emitDemoAwareUserEvent(io, [userId], 'addedToChat', { chatRoomId, tripId, tripName }, { chatRoomId, subjectUserId: userId }),
+    broadcast(),
+  ]);
+  if (results.some(result => result.status === 'rejected'))
+    logger.warn({ chatRoomId }, '[Guides] Saved group join could not be delivered live.');
 }
 export async function guideMembershipAllowed(roomId: string, userId: string) {
   const membership = await prisma.chatRoomMember.findUnique({
