@@ -5,6 +5,7 @@ import { Button, Input } from '@/components/ui';
 import { readStoryMedia } from '@/lib/story-upload';
 import { errorToastMessage, toast } from '@/lib/feedback';
 import type { GuideIdentityInput } from '@/types/api';
+import { GuideFormValidationError, guideIdentityIssues } from '@/lib/guide-form-validation';
 
 type Photo = GuideIdentityInput['document'] & { uri: string };
 export interface GuideIdentityDraft {
@@ -24,10 +25,10 @@ export const emptyGuideIdentity = (): GuideIdentityDraft => ({
   consent: false,
 });
 export function identitySubmission(value: GuideIdentityDraft): GuideIdentityInput {
-  if (!value.document || !value.portrait || !value.consent || value.documentNumber.trim().length < 4)
-    throw new Error('Add both images, ID details and your consent.');
-  if (value.documentType === 'AADHAAR' && (!/^\d{12}$/.test(value.documentNumber.trim()) || !value.aadhaarMasked))
-    throw new Error('Enter the full 12-digit Aadhaar number and use a masked document image.');
+  const issues = guideIdentityIssues(value);
+  if (issues.length) throw new GuideFormValidationError(issues);
+  if (!value.document || !value.portrait)
+    throw new GuideFormValidationError(['Upload your ID document and a separate recent portrait.']);
   return {
     documentType: value.documentType,
     documentNumber: value.documentNumber.trim(),
@@ -74,15 +75,21 @@ export function GuideIdentityForm({
         asset.height > 4096 ||
         asset.width * asset.height > 12_000_000
       )
-        throw new Error('Choose a photo under 3 MB and 4096 pixels per side.');
+        throw new GuideFormValidationError(['Choose a photo under 3 MB and 4096 pixels per side.']);
       const mime = asset.mimeType ?? (asset.base64?.startsWith('iVBORw0KGgo') ? 'image/png' : 'image/jpeg');
-      if (mime !== 'image/jpeg' && mime !== 'image/png') throw new Error('Please choose a JPEG or PNG image.');
+      if (mime !== 'image/jpeg' && mime !== 'image/png')
+        throw new GuideFormValidationError(['Please choose a JPEG or PNG image.']);
       const image = asset.base64 ? { base64: asset.base64, contentType: mime } : await readStoryMedia(asset.uri, mime);
-      if (image.base64.length > 4 * 1024 * 1024) throw new Error('Choose a photo under 3 MB.');
+      if (image.base64.length > 4 * 1024 * 1024) throw new GuideFormValidationError(['Choose a photo under 3 MB.']);
       if (field === 'document' && latest.current.documentType !== value.documentType) return;
       onChange({ ...latest.current, [field]: { uri: asset.uri, base64: image.base64, contentType: mime } });
     } catch (error) {
-      toast(errorToastMessage(error, 'Could not read this image.'), 'error');
+      toast(
+        error instanceof GuideFormValidationError
+          ? error.message
+          : errorToastMessage(error, 'This image could not be opened. Please choose another JPEG or PNG photograph.'),
+        'error',
+      );
     }
   };
   return (

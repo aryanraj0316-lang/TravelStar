@@ -259,7 +259,9 @@ export const InAppNotificationBanner: React.FC = () => {
       }
     }
 
-    if (notif.category === 'PAYMENT_REQUIRED' && notif.joinRequestId) {
+    if (notif.category === 'GUIDE_REVIEW') {
+      router.push('/travel-guide');
+    } else if (notif.category === 'PAYMENT_REQUIRED' && notif.joinRequestId) {
       router.push({
         pathname: '/trip-payment',
         params: { joinRequestId: notif.joinRequestId },

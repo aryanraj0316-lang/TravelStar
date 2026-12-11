@@ -757,6 +757,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     void safeStorage.removeItem('savedStories').catch((error) => logger.warn('[DemoVisibility] Could not clear saved stories:', error));
   }), [refreshTrips, reloadJoinRequests, reloadIncomingRequestsCount, refreshSosAlerts]);
 
+  useEffect(() => eventBus.on('guideListingsChanged', () => { void queryClient.invalidateQueries({ queryKey: queryKeys.guides() }); }), []);
+
   useEffect(() => eventBus.on('profileChanged', ({ userId }) => {
     if (!isLoggedIn) return;
     // Queries include identities across trips, guides, reviews, bookings,

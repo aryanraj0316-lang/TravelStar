@@ -10,6 +10,7 @@ export interface InAppNotif {
 
 interface EventMap {
   profileChanged: { userId: string };
+  guideListingsChanged: undefined;
   safetyChanged: undefined;
   demoVisibilityChanged: undefined;
   toggleNavbar: boolean;

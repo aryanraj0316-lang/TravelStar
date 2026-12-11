@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { eventBus } from '@/services/event-bus';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { Button, Input, ScreenEmpty, ScreenError, ScreenLoading } from '@/components/ui';
@@ -13,6 +14,7 @@ import { GuidePlacesPicker } from '@/components/guide/GuidePlacesPicker';
 import { GuideIdentityForm, emptyGuideIdentity, identitySubmission } from '@/components/guide/GuideIdentityForm';
 import { useIdentityRevision } from '@/hooks/useIdentityRevision';
 import { errorToastMessage, toast } from '@/lib/feedback';
+import { GuideFormValidationError, guideIdentityIssues, guideProfileIssues } from '@/lib/guide-form-validation';
 
 export default function TravelGuideScreen() {
   const { isLoggedIn, profile } = useApp();
@@ -31,6 +33,7 @@ function GuideWorkspace() {
   const [replacing, setReplacing] = useState(false),
     [saving, setSaving] = useState(false);
   const [identity, setIdentity] = useState(emptyGuideIdentity);
+  const [validationIssues, setValidationIssues] = useState<string[]>([]);
   const [fields, setFields] = useState({
     license: '',
     experience: '',
@@ -39,7 +42,11 @@ function GuideWorkspace() {
     hourly: '',
     daily: '',
   });
+  const loaded = useRef(false),
+    currentGuideId = useRef<string | null>(null);
   const putGuide = useCallback((value: GuideProfile | null) => {
+    loaded.current = true;
+    currentGuideId.current = value?.id ?? null;
     setGuide(value);
     if (value)
       setFields({
@@ -69,24 +76,61 @@ function GuideWorkspace() {
       setLoading(false);
     }
   }, [isLoggedIn, putGuide]);
+  const refreshStatus = useCallback(async () => {
+    if (!isLoggedIn || !loaded.current) return;
+    try {
+      const saved = await apiService.getMyGuideProfile();
+      if ((saved?.id ?? null) !== currentGuideId.current) putGuide(saved);
+      else setGuide(saved);
+    } catch (e) {
+      if (e instanceof ApiError && e.statusCode === 404) putGuide(null);
+    }
+  }, [isLoggedIn, putGuide]);
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      void Promise.resolve().then(() => {
+        if (active) return loaded.current ? refreshStatus() : load();
+      });
+      const subscription = AppState.addEventListener('change', (state) => {
+        if (state === 'active') void refreshStatus();
+      });
+      const timer = setInterval(() => {
+        if (AppState.currentState === 'active') void refreshStatus();
+      }, 15_000);
+      return () => {
+        active = false;
+        clearInterval(timer);
+        subscription.remove();
+      };
+    }, [load, refreshStatus]),
+  );
   useEffect(() => {
     let active = true;
     void Promise.resolve().then(() => {
-      if (active) return load();
+      if (active) return refreshStatus();
     });
     return () => {
       active = false;
     };
-  }, [load, revision]);
+  }, [revision, refreshStatus]);
+  useEffect(
+    () =>
+      eventBus.on('demoVisibilityChanged', () => {
+        void refreshStatus();
+      }),
+    [refreshStatus],
+  );
   const ready =
     guide?.verifiedStatus === 'VERIFIED' &&
     !!guide.identitySubmittedAt &&
     (!guide.licenseNumber || guide.licenseReviewStatus === 'APPROVED');
   const identityRequired = !!guide && !guide.identitySubmittedAt;
   const submit = async () => {
-    const numbers = [fields.experience, fields.hourly, fields.daily];
-    if (numbers.some((value) => !value.trim() || !Number.isFinite(Number(value)))) {
-      toast('Enter valid experience and rates.', 'error');
+    const issues = [...guideProfileIssues(fields, !guide), ...(!guide ? guideIdentityIssues(identity) : [])];
+    setValidationIssues(issues);
+    if (issues.length) {
+      toast(issues[0], 'error');
       return;
     }
     const details = {
@@ -116,12 +160,23 @@ function GuideWorkspace() {
       setIdentity(emptyGuideIdentity());
       toast(guide ? 'Guide profile saved.' : 'Application submitted for admin verification.', 'success');
     } catch (e) {
-      toast(errorToastMessage(e, 'Could not save your guide profile.'), 'error');
+      const issues =
+        e instanceof GuideFormValidationError
+          ? e.issues
+          : [errorToastMessage(e, 'The server could not save your guide profile. Please try again.')];
+      setValidationIssues(issues);
+      toast(issues[0], 'error');
     } finally {
       setSaving(false);
     }
   };
   const replaceIdentity = async () => {
+    const issues = guideIdentityIssues(identity);
+    setValidationIssues(issues);
+    if (issues.length) {
+      toast(issues[0], 'error');
+      return;
+    }
     setSaving(true);
     try {
       await apiService.submitGuideIdentity(identitySubmission(identity));
@@ -130,7 +185,12 @@ function GuideWorkspace() {
       await load();
       toast('Documents submitted. Admin verification is required again.', 'success');
     } catch (e) {
-      toast(errorToastMessage(e, 'Could not submit documents.'), 'error');
+      const issues =
+        e instanceof GuideFormValidationError
+          ? e.issues
+          : [errorToastMessage(e, 'Your documents could not be submitted. Please try again.')];
+      setValidationIssues(issues);
+      toast(issues[0], 'error');
     } finally {
       setSaving(false);
     }
@@ -195,12 +255,22 @@ function GuideWorkspace() {
                     ? 'Contact the admin to restore new guide proposals. Your history is retained.'
                     : ready
                       ? 'Organizers can send you trip proposals. Accept, reject, chat, or propose your own rate.'
-                      : 'Guide proposals unlock after admin approval. Your normal traveller and organizer options remain available.'}
+                      : guide.licenseNumber && guide.licenseReviewStatus === 'APPROVED'
+                        ? 'Your professional licence is approved. Your guide application still needs separate identity and guide approval.'
+                        : 'Guide proposals unlock after admin approval. Your normal traveller and organizer options remain available.'}
                 </Text>
+                {guide.demoVisibility?.demoMode ? (
+                  <Text style={s.body}>
+                    Demo visibility: only the admin and selected users can discover this guide listing. Approval does
+                    not make it public. Your own guide profile remains accessible here.
+                  </Text>
+                ) : ready ? (
+                  <Text style={s.body}>Public listing: approved guides can be discovered by eligible organizers.</Text>
+                ) : null}
               </View>
             ) : null}
             {guide ? (
-              <View style={s.row}>
+              <View style={s.tabs}>
                 {(['proposals', 'profile'] as const).map((value) => (
                   <Pressable
                     key={value}
@@ -209,7 +279,7 @@ function GuideWorkspace() {
                     onPress={() => setTab(value)}
                     style={[s.tab, tab === value && s.selected]}
                   >
-                    <Text style={s.heading}>
+                    <Text style={[s.heading, { textAlign: 'center', fontSize: 14 }]}>
                       {value === 'proposals' ? 'Organizer proposals' : 'Profile and verification'}
                     </Text>
                   </Pressable>
@@ -251,6 +321,16 @@ function GuideWorkspace() {
                   Profile rates are your default rates. A custom proposal rate applies only to that trip.
                 </Text>
                 {!guide ? <GuideIdentityForm value={identity} onChange={setIdentity} disabled={saving} /> : null}
+                {validationIssues.length ? (
+                  <View accessibilityRole="alert" style={s.validation}>
+                    <Text style={s.heading}>Please complete the following</Text>
+                    {validationIssues.map((issue) => (
+                      <Text key={issue} style={s.validationText}>
+                        {issue}
+                      </Text>
+                    ))}
+                  </View>
+                ) : null}
                 <Button
                   label={guide ? 'Save guide profile' : 'Submit for admin verification'}
                   loading={saving}
@@ -307,11 +387,22 @@ const s = StyleSheet.create({
   title: { fontSize: 30, fontWeight: '800', color: '#0f172a' },
   subtitle: { fontSize: 15, color: '#64748b', lineHeight: 23 },
   row: { flexDirection: 'row', gap: 12, alignItems: 'center', flexWrap: 'wrap' },
+  tabs: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
+  validation: { padding: 14, gap: 8, borderRadius: 10, backgroundColor: '#fff1f2' },
+  validationText: { color: '#9f1239', lineHeight: 21 },
   link: { fontSize: 15, color: '#2563eb', padding: 10 },
   status: { padding: 20, gap: 8, backgroundColor: '#eaf0f8', borderRadius: 14 },
   heading: { fontSize: 16, fontWeight: '700', color: '#172554' },
   body: { color: '#475569', lineHeight: 22 },
   card: { backgroundColor: '#fff', padding: 22, gap: 16, borderRadius: 16, borderWidth: 1, borderColor: '#e2e8f0' },
-  tab: { padding: 14, borderRadius: 10, borderWidth: 1, borderColor: '#dbe2ec', backgroundColor: '#fff' },
+  tab: {
+    flex: 1,
+    minWidth: 0,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#dbe2ec',
+    backgroundColor: '#fff',
+  },
   selected: { backgroundColor: '#dbeafe', borderColor: '#93b4eb' },
 });
