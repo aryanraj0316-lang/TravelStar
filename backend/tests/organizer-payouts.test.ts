@@ -24,6 +24,7 @@ jest.mock('razorpay', () =>
 import app from '../src/app';
 import prisma from '../src/services/db';
 import { env } from '../src/config/env';
+import { issuePortalAdminToken } from '../src/services/admin-portal-session';
 import { createPayoutAccount, transferForOrder } from '../src/services/organizer-payouts';
 import { uniqueTestPhone } from './test-phone';
 import { TEST_ORGANIZER_AGREEMENT } from './organizer-agreement-fixture';
@@ -420,7 +421,19 @@ describe('manual UPI payouts', () => {
     expect(adminOrder.passengers[0]).not.toHaveProperty('idNumber');
     const inboxPath = '/admin/notifications';
     expect((await ledger(organizer.token, inboxPath)).status).toBe(403);
-    const adminInbox = await ledger(ownerSession.body.data.token, inboxPath);
+    const readOwnerInbox = async () => {
+      const previous = { username: env.ADMIN_PORTAL_USERNAME, hash: env.ADMIN_PORTAL_PASSWORD_HASH };
+      try {
+        env.ADMIN_PORTAL_USERNAME = 'payout-inbox-test-owner';
+        env.ADMIN_PORTAL_PASSWORD_HASH = '$argon2id$synthetic-payout-test';
+        return await ledger(issuePortalAdminToken(), inboxPath);
+      } finally {
+        env.ADMIN_PORTAL_USERNAME = previous.username;
+        env.ADMIN_PORTAL_PASSWORD_HASH = previous.hash;
+      }
+    };
+    const adminInbox = await readOwnerInbox();
+    expect(adminInbox.status).toBe(200);
     expect(adminInbox.body.data.items).toEqual(expect.arrayContaining([expect.objectContaining({
       entityType: 'PAYMENT', entityId: payoutId, kind: 'PAYMENT_CAPTURED', amount: '2000', paymentMode: 'TEST', readAt: null,
     })]));
@@ -436,7 +449,7 @@ describe('manual UPI payouts', () => {
     expect((await seen(ownerToken)).status).toBe(200);
     expect((await seen(ownerToken)).status).toBe(200);
     expect((await ledger(ownerToken, unreadPath)).body.data.count).toBe(unreadBefore - 1);
-    const reviewedInbox = await ledger(ownerSession.body.data.token, inboxPath);
+    const reviewedInbox = await readOwnerInbox();
     expect(reviewedInbox.body.data.items).toEqual(expect.arrayContaining([expect.objectContaining({
       entityId: payoutId, kind: 'PAYMENT_CAPTURED', readAt: expect.any(String), actionRequired: true,
     })]));
