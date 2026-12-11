@@ -49,10 +49,12 @@ export function GuideIdentityForm({
   value,
   onChange,
   disabled = false,
+  compact = false,
 }: {
   value: GuideIdentityDraft;
   onChange: (value: GuideIdentityDraft) => void;
   disabled?: boolean;
+  compact?: boolean;
 }) {
   const latest = useRef(value);
   useEffect(() => {
@@ -93,7 +95,7 @@ export function GuideIdentityForm({
     }
   };
   return (
-    <View style={s.panel}>
+    <View style={[s.panel, compact && s.compactPanel]}>
       <Text style={s.heading}>Identity documents · required</Text>
       <Text style={s.body}>
         Submit a clear government ID and a separate recent portrait. These are private review documents, not public
@@ -156,6 +158,7 @@ export function GuideIdentityForm({
             />
           ) : null}
           <Button
+            size={compact ? 'sm' : 'md'}
             label={value[field] ? 'Replace image' : 'Choose image'}
             onPress={() => void pick(field)}
             disabled={disabled}
@@ -181,6 +184,7 @@ export function GuideIdentityForm({
 }
 const s = StyleSheet.create({
   panel: { gap: 14, backgroundColor: '#f1f5f9', borderRadius: 12, padding: 16, marginVertical: 12 },
+  compactPanel: { gap: 10, padding: 12, marginVertical: 0, marginHorizontal: 16, borderRadius: 8 },
   heading: { fontSize: 15, fontWeight: '700', color: '#172554' },
   body: { fontSize: 13, lineHeight: 20, color: '#334155' },
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

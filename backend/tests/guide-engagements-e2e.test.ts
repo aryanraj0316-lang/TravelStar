@@ -541,6 +541,25 @@ test('proposal chat is private, shared by both parties and follows trip Demo acc
   expect((await request(app).post(chatPath).set(auth(f.guideUser.token)).send({})).status).toBe(403);
 });
 
+test('guide proposal messages are unread for the separate organizer account, not the sender, and clear on read', async () => {
+  const f = await fixture(), sent = await f.send();
+  const opened = await request(app).post(`/api/v1/guides/assignments/${sent.body.data.id}/chat`).set(auth(f.guideUser.token)).send({});
+  expect(opened.status).toBe(200);
+  const roomId = opened.body.data.chatRoomId;
+  await prisma.message.create({ data: { chatRoomId: roomId, senderId: f.guideUser.id, content: 'Synthetic guide proposal reply', mediaType: 'NONE' } });
+  const recipient = await request(app).get('/api/v1/chats').set(auth(f.owner.token));
+  const sender = await request(app).get('/api/v1/chats').set(auth(f.guideUser.token));
+  expect(recipient.status).toBe(200);
+  expect(sender.status).toBe(200);
+  const room = recipient.body.data.find((r: { id: string }) => r.id === roomId);
+  expect(room.unreadCount).toBe(1);
+  expect(room.isMyOrganizerInquiry).toBe(false);
+  expect(sender.body.data.find((r: { id: string }) => r.id === roomId).unreadCount).toBe(0);
+  expect((await request(app).post(`/api/v1/chats/${roomId}/read`).set(auth(f.owner.token)).send({})).status).toBe(200);
+  const read = await request(app).get('/api/v1/chats').set(auth(f.owner.token));
+  expect(read.body.data.find((r: { id: string }) => r.id === roomId).unreadCount).toBe(0);
+});
+
 test('cancelling an independent traveller booking preserves accepted guide access and returns only the traveller seat', async () => {
   const f = await fixture(), sent = await f.send();
   expect((await request(app).post(`/api/v1/guides/assignments/${sent.body.data.id}/decision`).set(auth(f.guideUser.token)).send({ revision: sent.body.data.revision, decision: 'ACCEPTED' })).status).toBe(200);
