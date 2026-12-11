@@ -45,6 +45,8 @@ function getNotificationConfig(n: AppNotification): NotificationConfig {
   const cat = (n.category || '').toUpperCase();
   const type = (n.type || '').toUpperCase();
 
+  if (cat === 'GUIDE_REVIEW') return { icon: Compass, iconColor: '#2563eb', iconBg: '#eff6ff', accentColor: '#2563eb', badgeLabel: 'Guide application' };
+
   if (cat === 'TRIP_ENQUIRY') {
     return {
       icon: MessageSquare,
@@ -229,10 +231,10 @@ function NotificationRow({
           </Text>
         ) : null}
 
-        {(notification.chatRoomId || notification.tripId) && (
+        {(notification.chatRoomId || notification.tripId || notification.category === 'GUIDE_REVIEW') && (
           <View style={st.actionHint}>
             <Text style={[st.actionHintText, { color: config.accentColor }]}>
-              {notification.chatRoomId
+              {notification.category === 'GUIDE_REVIEW' ? 'Open My guide profile' : notification.chatRoomId
                 ? notification.category === 'JOIN_ACCEPTED'
                   ? 'Open Group Chat'
                   : 'Open Chat'
@@ -264,6 +266,7 @@ export default function NotificationsScreen() {
     queryKey: queryKeys.notifications(),
     queryFn: async () => (await apiService.getNotifications()) ?? [],
     enabled: isLoggedIn,
+    refetchInterval: 15_000,
   });
   const { data: notifications = [], refetch: refetchNotifs, isRefetching } = notifQ;
   // What the server counts — the number behind the bell dot and the app-icon
@@ -505,6 +508,8 @@ export default function NotificationsScreen() {
     // joinRequestId is stored on the notification itself now, so this works
     // from the list on a cold start — not only while the original socket
     // payload happened to still be in memory.
+    if (n.category === 'GUIDE_REVIEW') { router.push('/travel-guide'); return; }
+
     if (n.category === 'PAYMENT_REQUIRED' && n.joinRequestId) {
       router.push({
         pathname: '/trip-payment',

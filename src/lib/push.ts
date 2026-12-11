@@ -164,6 +164,8 @@ export function routeForNotificationData(data: Record<string, unknown> | undefin
     // Booking receipts and confirmations: the traveller's Trip Pass.
     case 'trip-pass':
       return tripId ? `/trip-pass?tripId=${encodeURIComponent(tripId)}` : '/bookings';
+    case 'travel-guide':
+      return '/travel-guide';
     case 'bookings':
       return '/bookings';
     case 'payouts':

@@ -137,6 +137,7 @@ enum NotificationType {
 }
 
 enum NotificationCategory {
+  GUIDE_REVIEW
   JOIN_ACCEPTED
   CHAT_ADDED
   PAYMENT_REQUIRED
@@ -402,6 +403,7 @@ enum SosAudienceMode {
 }
 
 model GuideProfile {
+  adminNotifications AdminNotification[]
   archivedAt DateTime?
   expertisePlaceIds String[] @default([])
   reviewOnly Boolean @default(false)
@@ -1391,6 +1393,21 @@ model PortalAdminLog {
   adminId   String
   action    String
   createdAt DateTime @default(now())
+}
+
+/// Private owner-portal inbox, separate from application-user notifications.
+model AdminNotification {
+  id String @id @default(uuid())
+  guideProfileId String
+  guideProfile GuideProfile @relation(fields: [guideProfileId], references: [id], onDelete: Cascade)
+  kind String
+  title String
+  content String
+  dedupeKey String @unique
+  createdAt DateTime @default(now())
+  readAt DateTime?
+  @@index([readAt, createdAt])
+  @@index([guideProfileId])
 }
 
 /// A centralized visibility restriction for any database-backed entity or

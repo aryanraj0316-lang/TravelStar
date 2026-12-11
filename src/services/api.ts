@@ -1464,6 +1464,8 @@ export const apiService = {
   async confirmAdminLifecycle(token: string, type: AdminDeletionType, id: string, data: { ticket: string; confirmation: string; password: string }): Promise<{ deleted: boolean } | null> {
     return request(`/payouts/admin/delete/lifecycle/${type}/${id}/confirm`, { isolatedToken: token, method: 'POST', noRetry: true, body: JSON.stringify(data) });
   },
+  async getAdminNotifications(token: string, after?: string): Promise<{ count: number; items: { id: string; guideProfileId: string; title: string; content: string; applicantName: string; guideStatus: string; createdAt: string; readAt: string | null }[]; next: string | null }> { return request(`/payouts/admin/notifications${after ? '?after='+encodeURIComponent(after) : ''}`, { isolatedToken: token }); },
+  async markAdminNotificationsRead(token: string, ids: string[]): Promise<unknown> { return request('/payouts/admin/notifications/read', { isolatedToken: token, method: 'POST', noRetry: true, body: JSON.stringify({ ids }) }); },
   async getGuidePlaceCatalog(): Promise<{ id: string; name: string; state: string }[]> { return request('/guides/places'); },
   async updateMyGuidePlaces(places: string[]): Promise<unknown> { return request('/guides/profile/places', { method: 'PUT', noRetry: true, body: JSON.stringify({ places }) }); },
   async updateMyGuideProfile(data: { experienceYears: number; expertisePlaces: string[]; languagesSpoken: string[]; hourlyRate: number; dailyRate: number }): Promise<GuideProfile> { return request('/guides/profile', { method: 'PUT', noRetry: true, body: JSON.stringify(data) }); },

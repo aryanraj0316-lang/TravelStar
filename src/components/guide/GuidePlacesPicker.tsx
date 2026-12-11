@@ -4,7 +4,6 @@ import { apiService } from '@/services/api';
 import { errorToastMessage, toast } from '@/lib/feedback';
 export function GuidePlacesPicker({ value, onChange }: { value: string; onChange: (text: string) => void }) {
   const [catalog, setCatalog] = useState<{ id: string; name: string; state: string }[]>([]);
-  const [query, setQuery] = useState('');
   useEffect(() => {
     let active = true;
     apiService
@@ -17,10 +16,8 @@ export function GuidePlacesPicker({ value, onChange }: { value: string; onChange
       active = false;
     };
   }, []);
-  const names = value
-    .split(',')
-    .map((n) => n.trim())
-    .filter(Boolean);
+  const parts = value.split(',');
+  const query = parts[parts.length - 1]?.trim() ?? '';
   return (
     <View style={s.box}>
       <Text style={s.label}>Places you guide</Text>
@@ -29,14 +26,7 @@ export function GuidePlacesPicker({ value, onChange }: { value: string; onChange
         style={s.input}
         value={value}
         onChangeText={onChange}
-        placeholder="Select places below, or enter exact place names separated by commas"
-      />
-      <TextInput
-        accessibilityLabel="Search guide place catalog"
-        style={s.input}
-        value={query}
-        onChangeText={setQuery}
-        placeholder="Search standard city names"
+        placeholder="Search or type places, separated by commas"
       />
       {query.trim()
         ? catalog
@@ -47,22 +37,23 @@ export function GuidePlacesPicker({ value, onChange }: { value: string; onChange
                 key={p.id}
                 accessibilityRole="button"
                 onPress={() => {
-                  if (!names.some((n) => n.toLowerCase() === p.name.toLowerCase()))
-                    onChange([...names, p.name].join(', '));
-                  setQuery('');
+                  const selected = parts
+                    .slice(0, -1)
+                    .map((n) => n.trim())
+                    .filter(Boolean);
+                  if (!selected.some((n) => n.toLowerCase() === p.name.toLowerCase())) selected.push(p.name);
+                  onChange(selected.join(', ') + ', ');
                 }}
                 style={s.option}
               >
                 <Text style={s.label}>{p.name}</Text>
-                <Text style={s.help}>
-                  {p.state}
-                </Text>
+                <Text style={s.help}>{p.state}</Text>
               </Pressable>
             ))
         : null}
       <Text style={s.help}>
-        Known city aliases are treated as the same place. Other towns require the same exact name used on the trip. Saved
-        geographic service areas also apply.
+        Choose a suggestion or type an exact place name. Add more places with commas. Use the same place names as the
+        trip.
       </Text>
     </View>
   );

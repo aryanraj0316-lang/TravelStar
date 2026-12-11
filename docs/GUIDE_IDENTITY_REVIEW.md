@@ -39,7 +39,8 @@ Large application bodies are authenticated before parsing, limited to 9 MB,
 and limited to two in-flight document requests. Images must be JPEG/PNG, under
 3 MB each, and no larger than 4096 pixels per side / 12 million total pixels.
 Public credential URLs, unsupported files, invalid encodings, oversized images,
-repeated ID images as portraits, and complete Aadhaar numbers are rejected.
+and repeated ID images as portraits are rejected. The Aadhaar number is supplied
+separately; its uploaded photograph must remain masked.
 
 ## Review and replacement
 
@@ -80,3 +81,34 @@ synthetic images only. Database tests refuse any database except the isolated
 local service on port 55439 or the guarded CI test database. Existing guide
 fixtures explicitly supply the new required fields; tests still verify that
 client-supplied approval is ignored and pending applications cannot use tools.
+
+## Application feedback and review notifications
+
+The guide portal uses one place-search input and keeps Organizer proposals and
+Profile and verification beside each other on mobile and desktop. Known form
+errors identify missing consent, identity images, portrait or invalid fields
+before submitting. Unknown failures retain the safe generic error handling.
+
+Migrations `20261211090000_guide_review_notifications` and
+`20261211091000_existing_guide_review_notices` add a private owner-portal inbox
+and seed notices for existing pending applications and reviewed applicants.
+Application and replacement transactions save both the applicant acknowledgment
+and a deduplicated admin alert. Review decisions save applicant notifications
+in the same transaction and mark the corresponding admin alerts read.
+
+The owner inbox uses authenticated `/payouts/admin/notifications` and
+`/payouts/admin/notifications/read` endpoints. It includes applicant names and
+review status, never identity document contents or numbers. Ordinary application
+accounts cannot read or manage this inbox. Read updates name explicit IDs so
+concurrent incoming applications remain unread.
+
+Applicant notifications open My guide profile. Socket updates and focused
+15-second polling refresh approval status without replacing unsaved profile
+edits; persisted notifications remain available if live delivery fails. Push
+delivery depends on device registration, user preferences and Expo availability.
+Approval preserves Demo restrictions and never makes a restricted guide public.
+
+Additional coverage: `guide-form-validation.test.ts` and
+`guide-review-notifications-e2e.test.ts`, plus mocked desktop/mobile browser
+checks for the single place input, consent failure, horizontal tabs, status
+refresh, owner inbox and review navigation.

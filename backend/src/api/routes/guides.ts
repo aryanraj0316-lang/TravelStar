@@ -1,3 +1,4 @@
+import { createGuideNotice, createGuideAdminNotice, deliverGuideNotice } from '../../services/guide-review-notifications';
 import { setGuideBroadcast, writeGuideLocation } from '../../services/location-privacy';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -342,7 +343,12 @@ router.get('/profile', async (req, res) => {
         });
     }
 
-    return res.status(200).json({ ok: true, data: guide });
+    const restrictions = await prisma.demoEntity.findMany({ where: { OR: [{ entityType: 'GUIDE', entityId: guide.id }, { entityType: 'USER', entityId: userId }] }, include: { access: { select: { userId: true } } } });
+    const allowed = restrictions.reduce<Set<string> | null>((previous, rule) => {
+      const ids = new Set(rule.access.map(grant => grant.userId));
+      return previous === null ? ids : new Set([...previous].filter(id => ids.has(id)));
+    }, null);
+    return res.set('Cache-Control', 'no-store').status(200).json({ ok: true, data: { ...guide, demoVisibility: { demoMode: restrictions.length > 0, authorizedUserCount: allowed?.size ?? 0 } } });
   } catch (err) {
     logger.error('[Guides] Get profile error:', err);
     return res.status(500).json({ ok: false, error: { code: 'INTERNAL', message: 'Internal server error' } });
@@ -401,7 +407,8 @@ router.post('/profile', async (req, res) => {
     let encrypted: string;
     try { encrypted = encryptGuideIdentity(identity, userId); }
     catch { return res.status(400).json({ ok: false, error: { code: 'INVALID_IDENTITY_IMAGES', message: 'Both a valid ID image and guide portrait are required. Use JPEG or PNG, under 3 MB and 4096 pixels per side.' } }); }
-    const guide = await prisma.$transaction(async tx => {
+    const verification = identityRecord(identity, encrypted);
+    const { profile: guide, notice } = await prisma.$transaction(async tx => {
       const profile = await tx.guideProfile.create({
       data: {
         userId,
@@ -410,15 +417,18 @@ router.post('/profile', async (req, res) => {
         licenseNumber: licenseNumber ?? null,
         licenseReviewStatus: licenseNumber ? 'PENDING' : 'NOT_PROVIDED',
         identitySubmittedAt: new Date(),
-        identityVerification: { create: identityRecord(identity, encrypted) },
+        identityVerification: { create: verification },
         availability: {},
         verifiedStatus: 'PENDING',
       },
       include: { packages: true },
       });
       await tx.consentRecord.create({ data: { userId, category: 'GUIDE_IDENTITY', granted: true, policyVersion: identity.consentVersion } });
-      return profile;
+      await createGuideAdminNotice(tx, profile.id, verification.revision, false);
+      const notice = await createGuideNotice(tx, userId, 'SUBMITTED');
+      return { profile, notice };
     });
+    await deliverGuideNotice(req.app.get('socketio'), notice);
 
     return res.status(201).json({ ok: true, data: guide });
   } catch (err) {
@@ -464,10 +474,13 @@ router.put('/identity', async (req, res) => {
     const record = identityRecord(parsed.data, encrypted);
     await tx.guideIdentityVerification.upsert({ where: { guideProfileId: profile.id }, create: { guideProfileId: profile.id, ...record }, update: record });
     await tx.consentRecord.create({ data: { userId, category: 'GUIDE_IDENTITY', granted: true, policyVersion: parsed.data.consentVersion } });
-    return tx.guideProfile.update({ where: { id: profile.id }, data: { identitySubmittedAt: record.submittedAt, verifiedStatus: 'PENDING' }, include: { packages: true } });
+    const updated = await tx.guideProfile.update({ where: { id: profile.id }, data: { identitySubmittedAt: record.submittedAt, verifiedStatus: 'PENDING' }, include: { packages: true } });
+    await createGuideAdminNotice(tx, profile.id, record.revision, true);
+    return { profile: updated, notice: await createGuideNotice(tx, userId, 'RESUBMITTED') };
   });
   if (!saved) return res.status(404).json({ ok: false, error: { code: 'GUIDE_PROFILE_NOT_FOUND', message: 'Apply to become a guide first.' } });
-  return res.json({ ok: true, data: saved });
+  await deliverGuideNotice(req.app.get('socketio'), saved.notice);
+  return res.json({ ok: true, data: saved.profile });
 });
 
 // docs/REMEDIATION.md §8.17 — a presigned upload URL for a story cover

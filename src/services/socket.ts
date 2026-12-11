@@ -100,6 +100,7 @@ class SocketService {
       // Contains no entity details. It only tells clients to discard cached
       // server data after an administrator changes a Demo Mode allowlist.
       this.socket.on('demoVisibilityChanged', () => eventBus.emit('demoVisibilityChanged', undefined));
+      this.socket.on('guideListingsChanged', () => eventBus.emit('guideListingsChanged', undefined));
       this.socket.on('profileChanged', (data: { userId: string }) => eventBus.emit('profileChanged', data));
 
       this.socket.on(

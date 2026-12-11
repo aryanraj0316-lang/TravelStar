@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ScreenEmpty, ScreenError, ScreenLoading } from '@/components/ui/ScreenState';
 import { errorToastMessage, toast, useConfirm } from '@/lib/feedback';
 import { TrendingDestinationsEditor } from '@/components/admin/TrendingDestinationsEditor';
+import { AdminNotifications, useAdminNotifications } from '@/components/admin/AdminNotifications';
 import { GuideIdentityReview } from '@/components/admin/GuideIdentityReview';
 import { AdminDeleteReview } from '@/components/admin/AdminDeleteReview';
 import { formatINR } from '@/lib/money';
@@ -167,7 +168,7 @@ function GuideReviewActions({ token, row, refresh }: {
   });
   const approveGuide = useMutation({
     mutationFn: () => apiService.approveAdminGuide(token, row.id, reviewedIdentity!),
-    onSuccess: async () => { toast('Guide approved. Guide portal access and bookings are enabled.', 'success'); await refresh(); },
+    onSuccess: async () => { toast('Guide approved and applicant notified. Demo restrictions remain unchanged.', 'success'); await refresh(); },
     onError: (error) => toast(errorToastMessage(error, 'Could not approve this guide.'), 'error'),
   });
   const canApproveGuide = guideStatus === 'PENDING' && Boolean(reviewedIdentity) && (!hasLicense || licenseStatus === 'APPROVED');
@@ -209,7 +210,7 @@ function GuideReviewActions({ token, row, refresh }: {
         ) : null}
         {canApproveGuide ? (
           <Pressable accessibilityRole="button" disabled={approveGuide.isPending} style={[styles.guideAction, styles.guideActionPrimary, approveGuide.isPending && styles.guideActionDisabled]} onPress={() => void (async () => {
-            if (await confirm({ title: 'Approve this guide?', message: 'This enables guide portal access and allows travellers to book this guide.', confirmLabel: 'Approve guide' })) approveGuide.mutate();
+            if (await confirm({ title: 'Approve this guide?', message: 'This enables the guide profile and organizer proposals, and notifies the applicant. Demo restrictions remain unchanged.', confirmLabel: 'Approve guide' })) approveGuide.mutate();
           })()}>
             <Text style={[styles.guideActionText, styles.guideActionPrimaryText]}>{approveGuide.isPending ? 'Saving…' : 'Approve guide'}</Text>
           </Pressable>
@@ -558,8 +559,8 @@ function UserTripsPanel({ token, userId, onSignOut }: { token: string; userId: s
   );
 }
 
-function UserRecordScreen({ userId, token, bookingId, onBack, onSignOut, onDemoMenu }: {
-  userId: string; token: string; bookingId?: string | undefined; onBack: () => void; onSignOut: () => void;
+function UserRecordScreen({ userId, token, bookingId, onBack, onSignOut, onDemoMenu, notificationControl }: {
+  userId: string; token: string; bookingId?: string | undefined; onBack: () => void; onSignOut: () => void; notificationControl?: React.ReactNode;
   onDemoMenu: (event: any, target: Omit<DemoTarget, 'x' | 'y'>) => void;
 }) {
   const [group, setGroup] = useState<UserGroup>(bookingId ? 'Travel' : 'Account');
@@ -585,6 +586,7 @@ function UserRecordScreen({ userId, token, bookingId, onBack, onSignOut, onDemoM
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.top}>
           <Button title="Back to management" onPress={onBack} />
+          {notificationControl}
           <Button title="Sign out" onPress={onSignOut} />
         </View>
         <View style={styles.userHeader}>
@@ -895,7 +897,7 @@ const sectionDescriptions: Record<Section, string> = {
   users: 'Find a user and open their account history.',
   organizers: 'Review organizer accounts, trip activity and payout settings.',
   trips: 'Browse trips, routes, schedules and booking activity.',
-  guides: 'Review guide listings, packages and service areas.',
+  guides: 'Review guide applications, identity verification and service areas.',
   destinations: 'Choose the destinations featured on the Yatrenzo home page.',
   payments: 'Review checkout, bank settlement, refunds and organizer transfers.',
 };
@@ -920,6 +922,10 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
     refetchInterval: 15_000,
   });
   const unreadCount = unreadPayments.data?.count ?? 0;
+  const adminNotifications = useAdminNotifications(token);
+  const guideUnreadCount = adminNotifications.data?.pages[0]?.count ?? 0;
+  const reviewGuideApplication = (id: string) => { setSelectedUser(null); setSelectedBooking(null); setSection('guides'); setSearch(id); setDraft(id); setExpanded(id); };
+  useEffect(() => { if (adminNotifications.error instanceof ApiError && [401, 403].includes(adminNotifications.error.statusCode ?? 0)) onSignOut(); }, [adminNotifications.error, onSignOut]);
   const payments = useInfiniteQuery({
     queryKey: ['payment-admin', filter, search],
     queryFn: ({ pageParam }) => apiService.getPaymentAdminPage(token, filter, search, pageParam),
@@ -972,10 +978,10 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
   };
   const navigation = Object.entries(sections).map(([id, label]) => {
     const Icon = sectionIcons[id as Section];
-    const count = id === 'payments' ? unreadCount : 0;
+    const count = id === 'payments' ? unreadCount : id === 'guides' ? guideUnreadCount : 0;
     return (
       <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: section === id }}
-        accessibilityLabel={count ? `Payments, ${count} new` : label}
+        accessibilityLabel={count ? `${label}, ${count} new` : label}
         style={[desktop ? styles.railLink : [styles.chip, styles.mobileNav], section === id && (desktop ? styles.railSelected : styles.selected)]}
         onPress={() => navigate(id as Section)}>
         {desktop ? <Icon size={17} color={section === id ? '#fff' : '#a9b9d4'} /> : null}
@@ -986,7 +992,7 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
   });
   if (selectedUser) return <>
     <UserRecordScreen key={selectedUser} userId={selectedUser} bookingId={selectedBooking ?? undefined} token={token}
-      onBack={() => { setSelectedUser(null); setSelectedBooking(null); }} onSignOut={onSignOut} onDemoMenu={openDemoMenu} />
+      onBack={() => { setSelectedUser(null); setSelectedBooking(null); }} onSignOut={onSignOut} onDemoMenu={openDemoMenu} notificationControl={<AdminNotifications token={token} inbox={adminNotifications} reviewGuide={reviewGuideApplication} />} />
     <DemoContextMenu key={`${demoMenuTarget?.entityType}:${demoMenuTarget?.entityId}`} token={token} target={demoMenuTarget} close={() => setDemoMenuTarget(null)} deleted={finishDeletion}
       edit={() => { if (demoMenuTarget) setDemoEditorTarget(demoMenuTarget); setDemoMenuTarget(null); }} refresh={refreshDemoRows} />
     {demoEditorTarget ? <DemoAccessEditor token={token} target={demoEditorTarget} close={() => setDemoEditorTarget(null)}
@@ -1007,6 +1013,7 @@ function AdminDashboard({ token, onSignOut }: { token: string; onSignOut: () => 
               <Text style={styles.title}>{sections[section]}</Text>
               <Text style={styles.body}>{sectionDescriptions[section]}</Text>
             </View>
+            <AdminNotifications token={token} inbox={adminNotifications} reviewGuide={reviewGuideApplication} />
             {desktop ? null : <Button title="Sign out" onPress={onSignOut} />}
           </View>
           {desktop ? null : <View style={styles.chips}>{navigation}</View>}

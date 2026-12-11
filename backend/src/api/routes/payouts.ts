@@ -1,3 +1,4 @@
+import { createGuideNotice, deliverGuideNotice } from '../../services/guide-review-notifications';
 import { Router } from 'express';
 import { userRecordSources } from '../../services/admin-user-records';
 import { z } from 'zod';
@@ -177,6 +178,31 @@ const unseenPayments: Prisma.TripPaymentOrderWhereInput = {
   status: { in: [...capturedStatuses] },
   ownerSeenAt: null,
 };
+
+router.get('/admin/notifications', async (req, res) => {
+  if (!req.user?.portalAdmin) return fail(res, 403, 'FORBIDDEN', 'Sign in through the owner admin portal to view notifications.');
+  res.set('Cache-Control', 'no-store');
+  const { after } = z.object({ after: z.string().uuid().optional() }).parse(req.query);
+  const [count, rows] = await Promise.all([
+    prisma.adminNotification.count({ where: { readAt: null } }),
+    prisma.adminNotification.findMany({ take: 26, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      ...(after ? { cursor: { id: after }, skip: 1 } : {}),
+      include: { guideProfile: { select: { verifiedStatus: true, user: { select: { profile: { select: { firstName: true, lastName: true } } } } } } },
+    }),
+  ]);
+  const items = rows.slice(0, 25).map(({ guideProfile, ...row }) => ({ ...row,
+    applicantName: guideProfile.user.profile ? `${guideProfile.user.profile.firstName} ${guideProfile.user.profile.lastName}`.trim() : 'Guide applicant',
+    guideStatus: guideProfile.verifiedStatus,
+  }));
+  return res.json({ ok: true, data: { count, items, next: rows.length > 25 ? items.at(-1)!.id : null } });
+});
+router.post('/admin/notifications/read', async (req, res) => {
+  if (!req.user?.portalAdmin) return fail(res, 403, 'FORBIDDEN', 'Sign in through the owner admin portal to manage notifications.');
+  res.set('Cache-Control', 'no-store');
+  const { ids } = z.object({ ids: z.array(z.string().uuid()).min(1).max(50) }).strict().parse(req.body);
+  await prisma.adminNotification.updateMany({ where: { id: { in: ids }, readAt: null }, data: { readAt: new Date() } });
+  return res.json({ ok: true, data: { saved: true } });
+});
 
 router.get('/admin/unread-payments', async (req, res) => {
   if (!(await canManagePayouts(req))) return fail(res, 403, 'FORBIDDEN', 'Only the Yatrenzo owner can view new payments.');
@@ -642,11 +668,16 @@ router.post('/admin/guides/:guideId/license/approve', async (req, res) => {
   if (!guide.licenseNumber) return fail(res, 409, 'LICENSE_NOT_PROVIDED', 'This guide did not provide an optional licence number.');
   if (guide.licenseReviewStatus !== 'PENDING') return fail(res, 409, 'LICENSE_NOT_PENDING', 'This licence is not awaiting review.');
 
-  const [, updated] = await prisma.$transaction([
-    prisma.portalAdminLog.create({ data: { adminId: requireUserId(req), action: `GUIDE_LICENSE_APPROVED:${guideId}` } }),
-    prisma.guideProfile.update({ where: { id: guideId }, data: { licenseReviewStatus: 'APPROVED' } }),
-  ]);
-  return res.json({ ok: true, data: { id: updated.id, licenseReviewStatus: updated.licenseReviewStatus } });
+  const result = await prisma.$transaction(async tx => {
+    const changed = await tx.guideProfile.updateMany({ where: { id: guideId, licenseReviewStatus: 'PENDING' }, data: { licenseReviewStatus: 'APPROVED' } });
+    if (!changed.count) return null;
+    await tx.portalAdminLog.create({ data: { adminId: requireUserId(req), action: `GUIDE_LICENSE_APPROVED:${guideId}` } });
+    const current = await tx.guideProfile.findUniqueOrThrow({ where: { id: guideId } });
+    return { id: current.id, notice: await createGuideNotice(tx, current.userId, 'LICENSE_APPROVED') };
+  });
+  if (!result) return fail(res, 409, 'LICENSE_NOT_PENDING', 'This licence is no longer awaiting review.');
+  await deliverGuideNotice(req.app.get('socketio'), result.notice);
+  return res.json({ ok: true, data: { id: result.id, licenseReviewStatus: 'APPROVED' } });
 });
 
 router.post('/admin/guides/:guideId/guide/approve', async (req, res) => {
@@ -669,10 +700,12 @@ router.post('/admin/guides/:guideId/guide/approve', async (req, res) => {
     await tx.guideIdentityVerification.update({ where: { id: identity.id }, data: { reviewedAt: now, reviewedBy: requireUserId(req), purgeAfter: new Date(now.getTime() + 30 * 86_400_000) } });
     await tx.portalAdminLog.create({ data: { adminId: requireUserId(req), action: `GUIDE_IDENTITY_APPROVED:${guideId}:${identity.submittedAt.toISOString()}` } });
     const updated = await tx.guideProfile.update({ where: { id: guideId }, data: { verifiedStatus: 'VERIFIED' } });
-    return { id: updated.id, verifiedStatus: updated.verifiedStatus } as const;
+    await tx.adminNotification.updateMany({ where: { guideProfileId: guideId, readAt: null }, data: { readAt: now } });
+    return { id: updated.id, verifiedStatus: updated.verifiedStatus, notice: await createGuideNotice(tx, updated.userId, 'APPROVED') } as const;
   });
   if ('error' in result) return fail(res, result.error === 'NOT_FOUND' ? 404 : 409, result.error, 'Guide approval requires the current ID document and portrait, a pending application, and approval of any supplied licence. Reload the review if documents changed.');
-  return res.json({ ok: true, data: result });
+  await deliverGuideNotice(req.app.get('socketio'), result.notice);
+  return res.json({ ok: true, data: { id: result.id, verifiedStatus: result.verifiedStatus } });
 });
 
 router.post('/admin/guides/:guideId/identity/reject', async (req, res) => {
@@ -686,11 +719,13 @@ router.post('/admin/guides/:guideId/identity/reject', async (req, res) => {
     if (!identity || identity.revision !== input.data.expectedIdentityRevision) return false;
     const now = new Date();
     await tx.guideIdentityVerification.update({ where: { id: identity.id }, data: { payloadEncrypted: null, reviewedAt: now, reviewedBy: requireUserId(req), purgeAfter: now } });
-    await tx.guideProfile.update({ where: { id: guideId }, data: { verifiedStatus: 'REJECTED' } });
+    const rejected = await tx.guideProfile.update({ where: { id: guideId }, data: { verifiedStatus: 'REJECTED' } });
     await tx.portalAdminLog.create({ data: { adminId: requireUserId(req), action: `GUIDE_IDENTITY_REJECTED:${guideId}:${input.data.reason}` } });
-    return true;
+    await tx.adminNotification.updateMany({ where: { guideProfileId: guideId, readAt: null }, data: { readAt: now } });
+    return createGuideNotice(tx, rejected.userId, 'REJECTED', input.data.reason);
   });
   if (!result) return fail(res, 409, 'IDENTITY_CHANGED', 'Reload the current submission before reviewing it.');
+  await deliverGuideNotice(req.app.get('socketio'), result);
   return res.json({ ok: true, data: { rejected: true } });
 });
 

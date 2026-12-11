@@ -38,6 +38,7 @@ export interface AuthResponse {
 // ── Notifications ─────────────────────────────────────────────────────
 
 export type NotificationCategory =
+  | 'GUIDE_REVIEW'
   | 'JOIN_REQUEST'
   | 'JOIN_ACCEPTED'
   | 'CHAT_ADDED'
@@ -585,6 +586,7 @@ export type UploadImageContentType = 'image/jpeg' | 'image/png' | 'image/webp';
 export type VerificationStatus = 'PENDING' | 'VERIFIED' | 'REJECTED';
 
 export interface GuideProfile {
+  demoVisibility?: { demoMode: boolean; authorizedUserCount: number };
   archivedAt?: string | null;
   expertisePlaceIds?: string[];
   identitySubmittedAt: string | null;
