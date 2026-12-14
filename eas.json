@@ -19,14 +19,14 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://travelstar.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://api.yatrenzo.com"
       }
     },
     "production": {
       "autoIncrement": true,
       "channel": "production",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://travelstar.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://api.yatrenzo.com"
       }
     }
   },

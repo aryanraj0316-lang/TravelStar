@@ -13,7 +13,7 @@ services:
       - key: SKIP_INSTALL_DEPS
         value: 'true'
       - key: EXPO_PUBLIC_API_URL
-        value: https://travelstar.onrender.com
+        value: https://api.yatrenzo.com
     headers:
       - path: /*
         name: X-Content-Type-Options
