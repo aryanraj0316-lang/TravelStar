@@ -1,0 +1,15 @@
+{
+    auto_https off
+}
+
+:{$PORT:5000} {
+    @legacy path /api /api/* /socket.io /socket.io/* /health /ready /uploads/*
+    handle @legacy {
+        reverse_proxy https://api.yatrenzo.com {
+            header_up Host api.yatrenzo.com
+        }
+    }
+    handle {
+        respond 404
+    }
+}
